@@ -35,6 +35,7 @@ import {
 } from '../lib/firestoreApi';
 import {
   buildFeeReminderDocId,
+  buildWhatsAppShareUrl,
   buildWhatsAppUrl,
   formatPhoneDisplay,
   formatRupees,
@@ -510,23 +511,40 @@ export function OwnerFeesManager({
             </div>
           </div>
 
-          {dueReminderMeta.eligible.length > 0 && (
-            <button
-              type="button"
-              onClick={() => void handleSendAllReminders()}
-              disabled={sendingReminders || dueReminderMeta.unsent.length === 0}
-              className="ndf-btn-primary shrink-0 whitespace-nowrap min-h-[42px] px-4 text-[13px]"
+          <div className="flex flex-wrap gap-2 shrink-0">
+            <a
+              href={buildWhatsAppShareUrl(
+                dueReminderMeta.sampleStage === 'day4'
+                  ? `Reminder from Neha Dance and Fitness (NDF): Fees for ${formatMonthTitle(selectedMonth)} are due (last day was the 3rd). Late fee charges of Rs 100 per day are applicable from tomorrow (5th). Please clear your payment at the earliest.`
+                  : dueReminderMeta.sampleStage === 'day5'
+                    ? `Reminder from Neha Dance and Fitness (NDF): Fees for ${formatMonthTitle(selectedMonth)} are due. Late fee charges of Rs 100 per day are applicable from ${todayIST === `${selectedMonth}-05` ? 'today (5th of the month)' : 'the 5th of the month'}. Please clear your payment at the earliest.`
+                    : `Reminder from Neha Dance and Fitness (NDF): Monthly fees for ${formatMonthTitle(selectedMonth)} are due by the 3rd of the month. Please clear your payment on time to avoid Rs 100/day late fee charges from the 5th.`,
+              )}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-[12px] bg-paid-bg px-4 text-[13px] font-semibold text-paid-fg whitespace-nowrap transition hover:opacity-90"
             >
-              <Bell className="h-4 w-4" aria-hidden="true" />
-              <span>
-                {sendingReminders
-                  ? 'Sending...'
-                  : dueReminderMeta.unsent.length === 0
-                    ? 'All reminders sent'
-                    : `Send ${dueReminderMeta.sampleStage === 'day5' ? '5th' : '4th'} reminder (${dueReminderMeta.unsent.length})`}
-              </span>
-            </button>
-          )}
+              <MessageCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Share on WhatsApp</span>
+            </a>
+            {dueReminderMeta.eligible.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleSendAllReminders()}
+                disabled={sendingReminders || dueReminderMeta.unsent.length === 0}
+                className="ndf-btn-primary shrink-0 whitespace-nowrap min-h-[42px] px-4 text-[13px]"
+              >
+                <Bell className="h-4 w-4" aria-hidden="true" />
+                <span>
+                  {sendingReminders
+                    ? 'Sending...'
+                    : dueReminderMeta.unsent.length === 0
+                      ? 'All reminders sent'
+                      : `Send ${dueReminderMeta.sampleStage === 'day5' ? '5th' : '4th'} reminder (${dueReminderMeta.unsent.length})`}
+                </span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -583,10 +601,11 @@ export function OwnerFeesManager({
                 ? buildFeeReminderDocId(fee.id, reminderInfo.stage)
                 : null;
             const reminderSent = notifId ? existingNotifIds.has(notifId) : false;
-            const whatsappHref =
-              isDue && client?.phone
+            const whatsappHref = isDue
+              ? client?.phone
                 ? buildWhatsAppUrl(client.phone, client.countryCode, reminderInfo.message)
-                : null;
+                : buildWhatsAppShareUrl(reminderInfo.message)
+              : null;
 
             return (
               <div key={fee.id} className="ndf-card flex flex-col justify-between p-5 space-y-4">
@@ -683,19 +702,21 @@ export function OwnerFeesManager({
                   )}
                 </div>
 
-                {isDue && (reminderInfo.stage === 'day4' || reminderInfo.stage === 'day5') && (
+                {isDue && (
                   <div className="flex flex-wrap gap-2 border-t border-line pt-4">
-                    <button
-                      type="button"
-                      onClick={() => void handleSendSingleReminder(fee)}
-                      disabled={isBusy || reminderSent || sendingReminders}
-                      className="ndf-btn-secondary flex-1 min-h-[42px] px-3 text-[13px]"
-                    >
-                      <Bell className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span>
-                        {reminderSent ? 'Reminder sent' : isBusy ? 'Sending...' : 'Send reminder'}
-                      </span>
-                    </button>
+                    {(reminderInfo.stage === 'day4' || reminderInfo.stage === 'day5') && (
+                      <button
+                        type="button"
+                        onClick={() => void handleSendSingleReminder(fee)}
+                        disabled={isBusy || reminderSent || sendingReminders}
+                        className="ndf-btn-secondary flex-1 min-h-[42px] px-3 text-[13px]"
+                      >
+                        <Bell className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>
+                          {reminderSent ? 'Reminder sent' : isBusy ? 'Sending...' : 'Send reminder'}
+                        </span>
+                      </button>
+                    )}
                     {whatsappHref && (
                       <a
                         href={whatsappHref}
@@ -704,7 +725,7 @@ export function OwnerFeesManager({
                         className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-2 rounded-[12px] bg-paid-bg px-3 text-[13px] font-semibold text-paid-fg transition hover:opacity-90"
                       >
                         <MessageCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                        <span>WhatsApp</span>
+                        <span>Share on WhatsApp</span>
                       </a>
                     )}
                   </div>

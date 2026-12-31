@@ -86,7 +86,6 @@ import {ConfirmDialog} from './ConfirmDialog';
 import {OwnerFeesManager} from './OwnerFeesManager';
 import {OwnerNotificationsManager} from './OwnerNotificationsManager';
 import {OwnerScheduleManager, type ScheduleSubTab} from './OwnerScheduleManager';
-import {PushSettingsCard} from './PushSettingsCard';
 import {PWAInstallButton} from './PWAInstallButton';
 import {
   StandaloneStudentModal,
@@ -1739,16 +1738,13 @@ export function OwnerApp({
         )}
 
         {tab === 'more' && moreView === 'notifications' && (
-          <div className="space-y-5">
-            <PushSettingsCard uid={user.uid} role="owner" showToast={showToast} />
-            <OwnerNotificationsManager
-              batches={batches}
-              announcements={announcements}
-              onBack={() => setMoreView('menu')}
-              onRefreshData={onRefreshData}
-              showToast={showToast}
-            />
-          </div>
+          <OwnerNotificationsManager
+            batches={batches}
+            announcements={announcements}
+            onBack={() => setMoreView('menu')}
+            onRefreshData={onRefreshData}
+            showToast={showToast}
+          />
         )}
 
         {tab === 'more' && moreView === 'fees' && (

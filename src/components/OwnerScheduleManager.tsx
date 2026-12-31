@@ -3,6 +3,7 @@ import {
   CalendarDays,
   CalendarPlus,
   Check,
+  MessageCircle,
   Pencil,
   Plus,
   Trash2,
@@ -20,7 +21,12 @@ import {
   updateHoliday,
 } from '../lib/firestoreApi';
 import {formatReadableError} from '../lib/firebase';
-import {formatTime12h} from '../lib/helpers';
+import {
+  buildExtraClassShareMessage,
+  buildHolidayShareMessage,
+  buildWhatsAppShareUrl,
+  formatTime12h,
+} from '../lib/helpers';
 import {ClassCalendar} from './ClassCalendar';
 import {ConfirmDialog} from './ConfirmDialog';
 
@@ -341,46 +347,67 @@ export function OwnerScheduleManager({
             </div>
           ) : (
             <div className="grid gap-3 md:grid-cols-2">
-              {holidays.map((h) => (
-                <div key={h.id} className="ndf-card flex flex-col justify-between p-4">
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="text-[16px] font-bold text-ink">
-                        {formatDateLong(h.date)}
+              {holidays.map((h) => {
+                const targetLabel = h.allBatches
+                  ? 'All batches'
+                  : h.batchIds.map((id) => batchMap.get(id)?.name || id).join(' · ');
+                const shareHref = buildWhatsAppShareUrl(
+                  buildHolidayShareMessage({
+                    dateLabel: formatDateLong(h.date),
+                    targetLabel,
+                    note: h.note,
+                  }),
+                );
+                return (
+                  <div key={h.id} className="ndf-card flex flex-col justify-between p-4">
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="text-[16px] font-bold text-ink">
+                          {formatDateLong(h.date)}
+                        </div>
+                        <span className="shrink-0 rounded-full bg-late-bg px-2.5 py-0.5 text-[12px] font-semibold text-late-fg">
+                          Holiday
+                        </span>
                       </div>
-                      <span className="shrink-0 rounded-full bg-late-bg px-2.5 py-0.5 text-[12px] font-semibold text-late-fg">
-                        Holiday
-                      </span>
+                      <div className="mt-1.5 text-[13px] font-medium text-ink">
+                        {targetLabel}
+                      </div>
+                      {h.note && (
+                        <p className="mt-1 text-[13px] text-muted">{h.note}</p>
+                      )}
                     </div>
-                    <div className="mt-1.5 text-[13px] font-medium text-ink">
-                      {h.allBatches
-                        ? 'All batches'
-                        : h.batchIds.map((id) => batchMap.get(id)?.name || id).join(' · ')}
+                    <div className="mt-4 space-y-2 border-t border-line pt-3">
+                      <a
+                        href={shareHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-[12px] bg-paid-bg px-3 text-[13px] font-semibold text-paid-fg transition hover:opacity-90"
+                      >
+                        <MessageCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>Share on WhatsApp</span>
+                      </a>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openEditHoliday(h)}
+                          className="ndf-btn-secondary flex-1 min-h-[40px] text-[13px]"
+                        >
+                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeletingHoliday(h)}
+                          className="ndf-btn-ghost min-h-[40px] px-3 text-[13px] text-late-fg hover:bg-late-bg hover:border-late-fg/20"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Remove</span>
+                        </button>
+                      </div>
                     </div>
-                    {h.note && (
-                      <p className="mt-1 text-[13px] text-muted">{h.note}</p>
-                    )}
                   </div>
-                  <div className="mt-4 flex gap-2 border-t border-line pt-3">
-                    <button
-                      type="button"
-                      onClick={() => openEditHoliday(h)}
-                      className="ndf-btn-secondary flex-1 min-h-[40px] text-[13px]"
-                    >
-                      <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Edit</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeletingHoliday(h)}
-                      className="ndf-btn-ghost min-h-[40px] px-3 text-[13px] text-late-fg hover:bg-late-bg hover:border-late-fg/20"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Remove</span>
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -416,12 +443,22 @@ export function OwnerScheduleManager({
             <div className="grid gap-3 md:grid-cols-2">
               {extraClasses.map((ex) => {
                 const held = isSessionHeld(ex.date, ex.end, nowIST);
+                const batchName = batchMap.get(ex.batchId)?.name || ex.batchId;
+                const timeLabel = `${formatTime12h(ex.start)}–${formatTime12h(ex.end)}`;
+                const shareHref = buildWhatsAppShareUrl(
+                  buildExtraClassShareMessage({
+                    batchName,
+                    dateLabel: formatDateLong(ex.date),
+                    timeLabel,
+                    note: ex.note,
+                  }),
+                );
                 return (
                   <div key={ex.id} className="ndf-card flex flex-col justify-between p-4">
                     <div>
                       <div className="flex items-start justify-between gap-2">
                         <div className="text-[16px] font-bold text-ink">
-                          {batchMap.get(ex.batchId)?.name || ex.batchId}
+                          {batchName}
                         </div>
                         <span
                           className={`shrink-0 rounded-full px-2.5 py-0.5 text-[12px] font-semibold ${
@@ -434,30 +471,40 @@ export function OwnerScheduleManager({
                         </span>
                       </div>
                       <div className="mt-1 text-[13px] text-muted tabular-nums">
-                        {formatDateLong(ex.date)} · {formatTime12h(ex.start)}–
-                        {formatTime12h(ex.end)}
+                        {formatDateLong(ex.date)} · {timeLabel}
                       </div>
                       {ex.note && (
                         <p className="mt-1 text-[13px] text-muted">{ex.note}</p>
                       )}
                     </div>
-                    <div className="mt-4 flex gap-2 border-t border-line pt-3">
-                      <button
-                        type="button"
-                        onClick={() => openEditExtra(ex)}
-                        className="ndf-btn-secondary flex-1 min-h-[40px] text-[13px]"
+                    <div className="mt-4 space-y-2 border-t border-line pt-3">
+                      <a
+                        href={shareHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-[12px] bg-paid-bg px-3 text-[13px] font-semibold text-paid-fg transition hover:opacity-90"
                       >
-                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Edit</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDeletingExtra(ex)}
-                        className="ndf-btn-ghost min-h-[40px] px-3 text-[13px] text-late-fg hover:bg-late-bg hover:border-late-fg/20"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Remove</span>
-                      </button>
+                        <MessageCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>Share on WhatsApp</span>
+                      </a>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openEditExtra(ex)}
+                          className="ndf-btn-secondary flex-1 min-h-[40px] text-[13px]"
+                        >
+                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeletingExtra(ex)}
+                          className="ndf-btn-ghost min-h-[40px] px-3 text-[13px] text-late-fg hover:bg-late-bg hover:border-late-fg/20"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Remove</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );

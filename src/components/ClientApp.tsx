@@ -2,6 +2,7 @@ import {
   ArrowLeft,
   Bell,
   Calendar,
+  CalendarPlus,
   Check,
   ChevronRight,
   FileText,
@@ -55,19 +56,12 @@ import {
   relationLabel,
   validatePhone,
 } from '../lib/helpers';
-import {
-  dismissPushPrompt,
-  getNotificationPermission,
-  getPushSupportStatus,
-  wasPushPromptDismissed,
-} from '../lib/pushNotifications';
+import {downloadBatchCalendarFile} from '../lib/icsCalendar';
 import {ClassCalendar} from './ClassCalendar';
 import {ClientFeesView} from './ClientFeesView';
 import {CompleteInviteInfoModal} from './CompleteInviteInfoModal';
 import {ConfirmDialog} from './ConfirmDialog';
 import {PhoneInput} from './PhoneInput';
-import {PushPermissionModal} from './PushPermissionModal';
-import {PushSettingsCard} from './PushSettingsCard';
 import {PWAInstallButton} from './PWAInstallButton';
 import {StudentFormModal} from './StudentFormModal';
 
@@ -127,24 +121,6 @@ export function ClientApp({
   const [showApprovedBanner, setShowApprovedBanner] = useState(!user.approvedGreetingShown);
   const [completeInfoOpen, setCompleteInfoOpen] = useState(false);
   const [completeInfoBusy, setCompleteInfoBusy] = useState(false);
-
-  // Web Push consent-first prompt
-  const [showPushPromptBanner, setShowPushPromptBanner] = useState(false);
-  const [pushModalOpen, setPushModalOpen] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    void getPushSupportStatus().then((status) => {
-      if (!active) return;
-      const perm = getNotificationPermission();
-      if (status === 'supported' && perm === 'default' && !wasPushPromptDismissed()) {
-        setShowPushPromptBanner(true);
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   useEffect(() => {
     setProfileName(user.name);
@@ -345,6 +321,15 @@ export function ClientApp({
     setMoreView(view);
   };
 
+  const handleAddBatchToCalendar = (studentName: string, batch: BatchRecord) => {
+    try {
+      downloadBatchCalendarFile({studentName, batch});
+      showToast(`Calendar file saved for ${batch.name} (repeats weekly with a 30-min reminder).`);
+    } catch (error) {
+      showToast(formatReadableError(error), 'error');
+    }
+  };
+
   const navItems: {id: ClientTab; label: string; icon: typeof Home}[] = [
     {id: 'home', label: 'Home', icon: Home},
     {id: 'calendar', label: 'Calendar', icon: Calendar},
@@ -458,16 +443,33 @@ export function ClientApp({
                     </span>
                   </div>
 
-                  <ul className="mt-4 space-y-1.5 border-t border-line pt-3 text-[14px] text-ink">
+                  <ul className="mt-4 divide-y divide-line border-t border-line text-[14px] text-ink">
                     {student.batchIds.map((id) => {
                       const batch = batchMap.get(id);
                       return (
-                        <li key={id} className="flex items-center justify-between gap-2">
-                          <span className="truncate">{batch?.name || id}</span>
+                        <li key={id} className="space-y-2 py-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate font-medium">{batch?.name || id}</span>
+                            {batch && (
+                              <span className="text-[13px] text-muted tabular-nums shrink-0">
+                                {formatRupees(batch.fee)}
+                              </span>
+                            )}
+                          </div>
                           {batch && (
-                            <span className="text-[13px] text-muted tabular-nums shrink-0">
-                              {formatRupees(batch.fee)}
-                            </span>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[12px] text-muted">
+                                {formatBatchSchedule(batch)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleAddBatchToCalendar(student.name, batch)}
+                                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[10px] border border-plum/25 bg-plum-soft/60 px-2.5 text-[12px] font-semibold text-plum transition hover:bg-plum-soft"
+                              >
+                                <CalendarPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                <span>Add to calendar</span>
+                              </button>
+                            </div>
                           )}
                         </li>
                       );
@@ -764,10 +766,30 @@ export function ClientApp({
                 ) : (
                   <ul className="mt-3 divide-y divide-line">
                     {activeStudents.map((st) => (
-                      <li key={st.id} className="py-2.5">
+                      <li key={st.id} className="space-y-2 py-2.5">
                         <div className="text-[15px] font-semibold text-ink">{st.name}</div>
-                        <div className="mt-0.5 text-[13px] text-muted">
-                          {st.batchIds.map((id) => batchMap.get(id)?.name || id).join(' · ')}
+                        <div className="space-y-1.5">
+                          {st.batchIds.map((id) => {
+                            const batch = batchMap.get(id);
+                            return (
+                              <div
+                                key={id}
+                                className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-muted"
+                              >
+                                <span className="truncate">{batch?.name || id}</span>
+                                {batch && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleAddBatchToCalendar(st.name, batch)}
+                                    className="inline-flex min-h-[34px] items-center gap-1 rounded-[9px] bg-plum-soft/65 px-2.5 text-[12px] font-semibold text-plum transition hover:bg-plum-soft"
+                                  >
+                                    <CalendarPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                    <span>Add to calendar</span>
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
                       </li>
                     ))}
@@ -848,43 +870,6 @@ export function ClientApp({
                     </li>
                   ))}
                 </ul>
-              </div>
-            )}
-
-            {showPushPromptBanner && (
-              <div className="ndf-card border-plum/30 bg-plum-soft/45 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex items-start gap-3">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-plum text-white">
-                    <Bell className="h-4 w-4" aria-hidden="true" />
-                  </div>
-                  <div>
-                    <div className="text-[14px] font-bold text-ink">
-                      Want class &amp; fee reminders?
-                    </div>
-                    <p className="mt-0.5 text-[13px] text-muted">
-                      See what alerts NDF sends before deciding whether to turn on notifications.
-                    </p>
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      dismissPushPrompt();
-                      setShowPushPromptBanner(false);
-                    }}
-                    className="ndf-btn-ghost min-h-[40px] px-3 text-[13px]"
-                  >
-                    Not now
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPushModalOpen(true)}
-                    className="ndf-btn-primary min-h-[40px] px-3.5 text-[13px] whitespace-nowrap"
-                  >
-                    Learn more
-                  </button>
-                </div>
               </div>
             )}
 
@@ -1031,8 +1016,6 @@ export function ClientApp({
               <h1 className="text-[24px] font-bold tracking-tight text-ink">Notices &amp; events</h1>
             </div>
 
-            <PushSettingsCard uid={user.uid} role="client" showToast={showToast} />
-
             {visibleNotices.length === 0 ? (
               <div className="ndf-card p-6 text-center text-[15px] text-muted">
                 Nothing here yet.
@@ -1176,21 +1159,33 @@ export function ClientApp({
                             {st.batchIds.map((id) => {
                               const batch = batchMap.get(id);
                               return (
-                                <li key={id} className="flex items-start justify-between gap-3 py-2.5">
-                                  <div className="min-w-0">
-                                    <div className="text-[14px] font-semibold text-ink">
-                                      {batch?.name || id}
+                                <li key={id} className="space-y-2 py-2.5">
+                                  <div className="flex items-start justify-between gap-3">
+                                    <div className="min-w-0">
+                                      <div className="text-[14px] font-semibold text-ink">
+                                        {batch?.name || id}
+                                      </div>
+                                      {batch && (
+                                        <div className="mt-0.5 text-[12px] text-muted">
+                                          {formatBatchSchedule(batch)}
+                                        </div>
+                                      )}
                                     </div>
                                     {batch && (
-                                      <div className="mt-0.5 text-[12px] text-muted">
-                                        {formatBatchSchedule(batch)}
-                                      </div>
+                                      <span className="shrink-0 text-[13px] font-semibold text-plum tabular-nums">
+                                        {formatRupees(batch.fee)}/mo
+                                      </span>
                                     )}
                                   </div>
                                   {batch && (
-                                    <span className="shrink-0 text-[13px] font-semibold text-plum tabular-nums">
-                                      {formatRupees(batch.fee)}/mo
-                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleAddBatchToCalendar(st.name, batch)}
+                                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[10px] border border-plum/25 bg-plum-soft/60 px-2.5 text-[12px] font-semibold text-plum transition hover:bg-plum-soft"
+                                    >
+                                      <CalendarPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                      <span>Add to calendar</span>
+                                    </button>
                                   )}
                                 </li>
                               );
@@ -1203,8 +1198,6 @@ export function ClientApp({
                 </div>
               )}
             </div>
-
-            <PushSettingsCard uid={user.uid} role="client" showToast={showToast} />
 
             <PWAInstallButton variant="card" />
 
@@ -1268,27 +1261,6 @@ export function ClientApp({
         busy={completeInfoBusy}
         onSubmit={handleCompleteInviteInfo}
         onClose={() => setCompleteInfoOpen(false)}
-      />
-
-      <PushPermissionModal
-        open={pushModalOpen}
-        uid={user.uid}
-        role="client"
-        onEnabled={() => {
-          setPushModalOpen(false);
-          setShowPushPromptBanner(false);
-          dismissPushPrompt();
-          showToast('Notifications turned on for this device.');
-        }}
-        onDismiss={() => {
-          setPushModalOpen(false);
-          setShowPushPromptBanner(false);
-          dismissPushPrompt();
-        }}
-        onError={(msg) => {
-          setPushModalOpen(false);
-          showToast(msg, 'error');
-        }}
       />
 
       <ConfirmDialog

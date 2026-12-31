@@ -188,6 +188,46 @@ export function buildStudentInviteMessage(params: {
   return `${greeting} You have been added to Neha Dance and Fitness (NDF) for ${params.studentName.trim()}${batchText}. Please join the app using this link to complete registration and view your schedule: ${url}`;
 }
 
+export function buildWhatsAppShareUrl(message: string): string {
+  return `https://wa.me/?text=${encodeURIComponent(message)}`;
+}
+
+export function buildHolidayShareMessage(params: {
+  dateLabel: string;
+  targetLabel: string;
+  note?: string;
+}): string {
+  const lines = [
+    'Holiday Notice - Neha Dance and Fitness (NDF)',
+    `Date: ${params.dateLabel}`,
+    `Batches: ${params.targetLabel}`,
+  ];
+  if (params.note && params.note.trim()) {
+    lines.push(`Note: ${params.note.trim()}`);
+  }
+  lines.push('There will be no class on this day. See you in the next session!');
+  return lines.join('\n');
+}
+
+export function buildExtraClassShareMessage(params: {
+  batchName: string;
+  dateLabel: string;
+  timeLabel: string;
+  note?: string;
+}): string {
+  const lines = [
+    'Extra Class Notice - Neha Dance and Fitness (NDF)',
+    `Batch: ${params.batchName}`,
+    `Date: ${params.dateLabel}`,
+    `Time: ${params.timeLabel}`,
+  ];
+  if (params.note && params.note.trim()) {
+    lines.push(`Note: ${params.note.trim()}`);
+  }
+  lines.push('Please be on time. See you in class!');
+  return lines.join('\n');
+}
+
 export type FeeReminderStage = 'upcoming' | 'day4' | 'day5';
 
 export interface FeeReminderInfo {

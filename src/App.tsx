@@ -30,7 +30,6 @@ import {
   markWelcomeShown,
   syncInvitesToExistingUser,
 } from './lib/firestoreApi';
-import {subscribeForegroundPush} from './lib/pushNotifications';
 import type {
   AnnouncementRecord,
   BatchRecord,
@@ -237,24 +236,6 @@ function AppShell() {
     });
     return unsubscribe;
   }, [loadAppData]);
-
-  useEffect(() => {
-    if (!authUser) return;
-    let cancelled = false;
-    let unsub: (() => void) | null = null;
-    void subscribeForegroundPush((title, body) => {
-      if (!cancelled) {
-        showToast(body ? `${title}: ${body}` : title);
-      }
-    }).then((fn) => {
-      if (cancelled) fn();
-      else unsub = fn;
-    });
-    return () => {
-      cancelled = true;
-      if (unsub) unsub();
-    };
-  }, [authUser, showToast]);
 
   const handleSignIn = async () => {
     setSignInError(null);
