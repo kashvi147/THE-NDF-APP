@@ -68,6 +68,20 @@
           "maxLength": 300,
           "description": "Optional note from the owner when rejecting a registration."
         },
+        "needsInfo": {
+          "type": "boolean",
+          "description": "True when an invited client signed in directly and still needs to complete missing details and accept Terms."
+        },
+        "claimedInviteKey": {
+          "type": "string",
+          "pattern": "^[0-9]{7,19}$",
+          "description": "Normalized phone key of the owner-created invite claimed when signing in."
+        },
+        "claimedStudentId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "First standalone student document ID claimed by verified email match."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -140,6 +154,36 @@
         "active": {
           "type": "boolean",
           "description": "False when soft-removed."
+        },
+        "standalone": {
+          "type": "boolean",
+          "description": "True when added directly by the owner as a separate entry before the client joins the app."
+        },
+        "contactName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Parent/guardian or contact name for standalone owner-added students."
+        },
+        "contactCountryCode": {
+          "type": "string",
+          "pattern": "^\\+[0-9]{1,4}$",
+          "description": "Dialing country code such as +91 for standalone owner-added students."
+        },
+        "contactPhone": {
+          "type": "string",
+          "pattern": "^[0-9]{6,15}$",
+          "description": "Contact phone digits (10 digits for +91) for standalone owner-added students."
+        },
+        "contactEmail": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional contact email (lowercased) for standalone owner-added students."
+        },
+        "invitePhoneKey": {
+          "type": "string",
+          "pattern": "^[0-9]{7,19}$",
+          "description": "Normalized dialing code + phone digits linking to /invites/{phoneKey}."
         },
         "createdAt": {
           "type": "string",
@@ -373,6 +417,85 @@
         }
       },
       "required": ["userId", "type", "message", "read", "createdAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Custom owner-authored event notification scheduled for all approved clients or selected batches.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "allBatches": {
+          "type": "boolean"
+        },
+        "batchIds": {
+          "type": "array"
+        },
+        "scheduledDate": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "scheduledTime": {
+          "type": "string",
+          "pattern": "^[0-2][0-9]:[0-5][0-9]$"
+        },
+        "scheduledAt": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-2][0-9]:[0-5][0-9]$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["scheduled", "cancelled"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "title",
+        "message",
+        "allBatches",
+        "batchIds",
+        "scheduledDate",
+        "scheduledTime",
+        "scheduledAt",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Invite": {
+      "title": "Invite",
+      "description": "Minimal phone-keyed lookup pointing to unclaimed standalone student IDs (no PII stored).",
+      "type": "object",
+      "properties": {
+        "phoneKey": {
+          "type": "string",
+          "pattern": "^[0-9]{7,19}$"
+        },
+        "studentIds": {
+          "type": "array",
+          "description": "Between 1 and 20 unclaimed standalone student IDs for this phone number."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["phoneKey", "studentIds", "updatedAt"]
     }
   },
   "firestore": {
@@ -415,6 +538,14 @@
     "/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/Notification" },
       "description": "Per-user in-app notification feed."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Owner-authored customizable and scheduled event notifications for all or selected batches."
+    },
+    "/invites/{phoneKey}": {
+      "schema": { "$ref": "#/entities/Invite" },
+      "description": "Minimal exact-key lookup for invited phone numbers; get-only (no list), zero PII."
     }
   }
 }

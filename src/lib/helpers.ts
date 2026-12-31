@@ -152,3 +152,105 @@ export function formatBirthdayDisplay(birthday: string): string {
     year: 'numeric',
   }).format(date);
 }
+
+export function buildInvitePhoneKey(
+  countryCode: string | undefined,
+  phone: string,
+): string {
+  const cc = (countryCode || '+91').replace(/\D/g, '');
+  const digits = phone.replace(/\D/g, '');
+  return `${cc}${digits}`;
+}
+
+export function buildWhatsAppUrl(
+  phone: string,
+  countryCode: string | undefined,
+  message: string,
+): string {
+  const phoneKey = buildInvitePhoneKey(countryCode, phone);
+  return `https://wa.me/${phoneKey}?text=${encodeURIComponent(message)}`;
+}
+
+export function buildStudentInviteMessage(params: {
+  contactName: string;
+  studentName: string;
+  batchNames: string[];
+  appUrl?: string;
+}): string {
+  const greeting = params.contactName.trim()
+    ? `Hello ${firstName(params.contactName)}!`
+    : 'Hello!';
+  const batchText =
+    params.batchNames.length > 0 ? ` (${params.batchNames.join(', ')})` : '';
+  const url =
+    params.appUrl ||
+    (typeof window !== 'undefined' ? window.location.origin : '');
+  return `${greeting} You have been added to Neha Dance and Fitness (NDF) for ${params.studentName.trim()}${batchText}. Please join the app using this link to complete registration and view your schedule: ${url}`;
+}
+
+export type FeeReminderStage = 'upcoming' | 'day4' | 'day5';
+
+export interface FeeReminderInfo {
+  stage: FeeReminderStage;
+  dueDate: string;
+  label: string;
+  message: string;
+  notificationType: 'fee' | 'late';
+}
+
+/**
+ * Payment deadline is the 3rd of every month.
+ * - On/before the 3rd: upcoming (no late fee reminder yet).
+ * - On the 4th: reminder that Rs 100/day late fee applies from tomorrow (5th).
+ * - On/after the 5th: reminder that Rs 100/day late fee applies from today (5th of the month).
+ */
+export function getFeeReminderInfo(params: {
+  month: string;
+  monthTitle: string;
+  amount: number;
+  todayIST: string;
+}): FeeReminderInfo {
+  const {month, monthTitle, amount, todayIST} = params;
+  const dueDate = `${month}-03`;
+  const day4Date = `${month}-04`;
+  const day5Date = `${month}-05`;
+  const formattedAmt = formatRupees(amount);
+
+  if (todayIST < day4Date) {
+    return {
+      stage: 'upcoming',
+      dueDate,
+      label: `Last day: 3rd (${monthTitle})`,
+      message: `Reminder: Your NDF fee of ${formattedAmt} for ${monthTitle} is due by the 3rd of the month.`,
+      notificationType: 'fee',
+    };
+  }
+
+  if (todayIST === day4Date) {
+    return {
+      stage: 'day4',
+      dueDate,
+      label: '4th reminder · Late fee from tomorrow',
+      message: `Reminder: Your NDF fee of ${formattedAmt} for ${monthTitle} is due (last day was the 3rd). Late fee charges of Rs 100 per day are applicable from tomorrow (5th).`,
+      notificationType: 'fee',
+    };
+  }
+
+  const isExact5th = todayIST === day5Date;
+  return {
+    stage: 'day5',
+    dueDate,
+    label: isExact5th
+      ? '5th reminder · Late fee from today'
+      : 'Overdue · Late fee from 5th',
+    message: isExact5th
+      ? `Reminder: Your NDF fee of ${formattedAmt} for ${monthTitle} is due. Late fee charges of Rs 100 per day are applicable from today (5th of the month).`
+      : `Reminder: Your NDF fee of ${formattedAmt} for ${monthTitle} is due. Late fee charges of Rs 100 per day are applicable from the 5th of the month.`,
+    notificationType: 'late',
+  };
+}
+
+export function buildFeeReminderDocId(feeId: string, stage: 'day4' | 'day5'): string {
+  return `fee_rem_${feeId}_${stage === 'day4' ? 'd4' : 'd5'}`;
+}
+

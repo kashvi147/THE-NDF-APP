@@ -70,7 +70,8 @@ service cloud.firestore {
           'name', 'countryCode', 'phone', 'email', 'role', 'status',
           'guardianConsent', 'termsVersion', 'termsAcceptedAt',
           'rulesVersionAccepted', 'welcomeShown', 'approvedGreetingShown',
-          'rejectionReason', 'createdAt'
+          'rejectionReason', 'needsInfo', 'claimedInviteKey', 'claimedStudentId',
+          'createdAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && (!('countryCode' in data) || (data.countryCode is string && data.countryCode.matches('^\\+[0-9]{1,4}$')))
@@ -80,12 +81,15 @@ service cloud.firestore {
         && data.role in ['client', 'owner']
         && data.status in ['pending', 'approved', 'rejected']
         && data.guardianConsent is bool
-        && data.termsVersion is int && data.termsVersion >= 1 && data.termsVersion <= 10000
+        && data.termsVersion is int && data.termsVersion >= 0 && data.termsVersion <= 10000
         && data.termsAcceptedAt is timestamp
         && data.createdAt is timestamp
         && (!('rulesVersionAccepted' in data) || data.rulesVersionAccepted == null || (data.rulesVersionAccepted is int && data.rulesVersionAccepted >= 0 && data.rulesVersionAccepted <= 10000))
         && (!('welcomeShown' in data) || data.welcomeShown is bool)
         && (!('approvedGreetingShown' in data) || data.approvedGreetingShown is bool)
+        && (!('needsInfo' in data) || data.needsInfo is bool)
+        && (!('claimedInviteKey' in data) || (data.claimedInviteKey is string && data.claimedInviteKey.matches('^[0-9]{7,19}$')))
+        && (!('claimedStudentId' in data) || isValidId(data.claimedStudentId))
         && (!('rejectionReason' in data) || data.rejectionReason == null || (data.rejectionReason is string && data.rejectionReason.size() <= 300));
     }
 
@@ -99,15 +103,38 @@ service cloud.firestore {
 
     function isValidStudent(data) {
       return data.keys().hasAll(['userId', 'name', 'relation', 'birthday', 'batchIds', 'active', 'createdAt'])
-        && data.keys().hasOnly(['userId', 'name', 'relation', 'birthday', 'batchIds', 'active', 'createdAt'])
+        && data.keys().hasOnly([
+          'userId', 'name', 'relation', 'birthday', 'batchIds', 'active', 'createdAt',
+          'standalone', 'contactName', 'contactCountryCode', 'contactPhone', 'contactEmail',
+          'invitePhoneKey'
+        ])
         && isValidId(data.userId)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.relation in ['me', 'mother', 'father', 'uncle', 'aunt', 'other']
-        && isValidDateString(data.birthday)
+        && (data.birthday == '' || isValidDateString(data.birthday))
         && data.batchIds is list && data.batchIds.size() >= 1 && data.batchIds.size() <= 10
         && data.batchIds[0] is string && data.batchIds[0].size() >= 1 && data.batchIds[0].size() <= 64
         && data.active is bool
-        && data.createdAt is timestamp;
+        && data.createdAt is timestamp
+        && (!('standalone' in data) || data.standalone is bool)
+        && (!('contactName' in data) || (data.contactName is string && data.contactName.size() >= 1 && data.contactName.size() <= 80))
+        && (!('contactCountryCode' in data) || (data.contactCountryCode is string && data.contactCountryCode.matches('^\\+[0-9]{1,4}$')))
+        && (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.matches('^[0-9]{6,15}$')))
+        && (!('contactCountryCode' in data) || !('contactPhone' in data) || data.contactCountryCode != '+91' || data.contactPhone.size() == 10)
+        && (!('contactEmail' in data) || (data.contactEmail is string && (data.contactEmail.size() == 0 || (data.contactEmail.size() >= 3 && data.contactEmail.size() <= 160))))
+        && (!('invitePhoneKey' in data) || (data.invitePhoneKey is string && data.invitePhoneKey.matches('^[0-9]{7,19}$')))
+        && (!('standalone' in data) || data.standalone == false || (
+          'contactName' in data && 'contactCountryCode' in data && 'contactPhone' in data
+        ));
+    }
+
+    function isValidInvite(data) {
+      return data.keys().hasAll(['phoneKey', 'studentIds', 'updatedAt'])
+        && data.keys().hasOnly(['phoneKey', 'studentIds', 'updatedAt'])
+        && data.phoneKey is string && data.phoneKey.matches('^[0-9]{7,19}$')
+        && data.studentIds is list && data.studentIds.size() >= 1 && data.studentIds.size() <= 20
+        && data.studentIds[0] is string && data.studentIds[0].size() >= 1 && data.studentIds[0].size() <= 128
+        && data.updatedAt is timestamp;
     }
 
     function isValidBatch(data) {
@@ -189,6 +216,31 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll([
+          'title', 'message', 'allBatches', 'batchIds',
+          'scheduledDate', 'scheduledTime', 'scheduledAt',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'message', 'allBatches', 'batchIds',
+          'scheduledDate', 'scheduledTime', 'scheduledAt',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && data.allBatches is bool
+        && data.batchIds is list && data.batchIds.size() <= 50
+        && (data.batchIds.size() == 0 || data.batchIds[0] is string)
+        && isValidDateString(data.scheduledDate)
+        && isValidTimeString(data.scheduledTime)
+        && data.scheduledAt is string && data.scheduledAt.size() == 16
+        && data.scheduledAt.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-2][0-9]:[0-5][0-9]$')
+        && data.status in ['scheduled', 'cancelled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     match /users/{uid} {
       allow get: if isValidId(uid) && (mine(uid) || isOwner());
       allow list: if isOwner();
@@ -197,11 +249,24 @@ service cloud.firestore {
         && mine(uid)
         && isValidUser(incoming())
         && incoming().role == 'client'
-        && incoming().status == 'pending'
-        && incoming().guardianConsent == true
-        && incoming().email == request.auth.token.email
+        && incoming().email.lower() == request.auth.token.email.lower()
         && incoming().termsAcceptedAt == request.time
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && (
+          (incoming().status == 'pending'
+            && incoming().guardianConsent == true
+            && incoming().termsVersion >= 1)
+          || (incoming().status == 'approved'
+            && incoming().needsInfo == true
+            && 'claimedStudentId' in incoming()
+            && exists(/databases/$(database)/documents/students/$(incoming().claimedStudentId))
+            && get(/databases/$(database)/documents/students/$(incoming().claimedStudentId)).data.standalone == true
+            && get(/databases/$(database)/documents/students/$(incoming().claimedStudentId)).data.contactEmail.lower() == request.auth.token.email.lower())
+          || (incoming().status == 'approved'
+            && incoming().needsInfo == true
+            && 'claimedInviteKey' in incoming()
+            && exists(/databases/$(database)/documents/invites/$(incoming().claimedInviteKey)))
+        );
       allow update: if isValidId(uid)
         && emailVerified()
         && isValidUser(incoming())
@@ -215,6 +280,28 @@ service cloud.firestore {
               && incoming().guardianConsent == existing().guardianConsent
               && changedOnly(['name', 'countryCode', 'phone', 'termsVersion', 'termsAcceptedAt', 'rulesVersionAccepted', 'welcomeShown', 'approvedGreetingShown'])
               && (incoming().termsAcceptedAt == existing().termsAcceptedAt || incoming().termsAcceptedAt == request.time))
+          || (mine(uid)
+              && incoming().role == existing().role
+              && incoming().status == 'approved'
+              && incoming().needsInfo == true
+              && changedOnly(['status', 'needsInfo', 'claimedInviteKey', 'claimedStudentId', 'rejectionReason'])
+              && (
+                ('claimedInviteKey' in incoming()
+                  && exists(/databases/$(database)/documents/invites/$(incoming().claimedInviteKey)))
+                || ('claimedStudentId' in incoming()
+                  && exists(/databases/$(database)/documents/students/$(incoming().claimedStudentId))
+                  && get(/databases/$(database)/documents/students/$(incoming().claimedStudentId)).data.standalone == true
+                  && get(/databases/$(database)/documents/students/$(incoming().claimedStudentId)).data.contactEmail.lower() == request.auth.token.email.lower())
+              ))
+          || (mine(uid)
+              && existing().needsInfo == true
+              && incoming().needsInfo == false
+              && incoming().role == existing().role
+              && incoming().status == existing().status
+              && incoming().guardianConsent == true
+              && incoming().termsAcceptedAt == request.time
+              && incoming().termsVersion >= 1
+              && changedOnly(['name', 'countryCode', 'phone', 'termsVersion', 'termsAcceptedAt', 'guardianConsent', 'needsInfo']))
           || (mine(uid)
               && existing().status == 'rejected'
               && incoming().status == 'pending'
@@ -236,8 +323,21 @@ service cloud.firestore {
     }
 
     match /students/{studentId} {
-      allow get: if isValidId(studentId) && signedIn() && (existing().userId == request.auth.uid || isOwner());
-      allow list: if signedIn() && (resource.data.userId == request.auth.uid || isOwner());
+      allow get: if isValidId(studentId) && signedIn() && (
+        existing().userId == request.auth.uid
+        || isOwner()
+        || (emailVerified()
+            && existing().standalone == true
+            && 'contactEmail' in existing()
+            && existing().contactEmail.lower() == request.auth.token.email.lower())
+      );
+      allow list: if signedIn() && (
+        resource.data.userId == request.auth.uid
+        || isOwner()
+        || (emailVerified()
+            && resource.data.standalone == true
+            && resource.data.contactEmail == request.auth.token.email)
+      );
       allow create: if isValidId(studentId)
         && emailVerified()
         && isValidStudent(incoming())
@@ -246,6 +346,7 @@ service cloud.firestore {
           isOwner()
           || (mine(incoming().userId)
               && incoming().active == true
+              && (!('standalone' in incoming()) || incoming().standalone == false)
               && (
                 (!hasUserDoc() && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)))
                 || isApproved()
@@ -255,15 +356,40 @@ service cloud.firestore {
       allow update: if isValidId(studentId)
         && emailVerified()
         && isValidStudent(incoming())
-        && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt
         && (
           isOwner()
           || (mine(existing().userId)
+              && incoming().userId == existing().userId
               && (isApproved() || isRejected())
               && changedOnly(['name', 'relation', 'birthday', 'batchIds', 'active']))
+          || (existing().standalone == true
+              && incoming().userId == request.auth.uid
+              && incoming().standalone == false
+              && changedOnly(['userId', 'standalone'])
+              && (
+                ('contactEmail' in existing() && existing().contactEmail.lower() == request.auth.token.email.lower())
+                || ('invitePhoneKey' in existing()
+                    && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.claimedInviteKey == existing().invitePhoneKey)
+              ))
         );
       allow delete: if false;
+    }
+
+    match /invites/{phoneKey} {
+      allow get: if isValidId(phoneKey) && emailVerified();
+      allow list: if false;
+      allow create, update: if isValidId(phoneKey)
+        && emailVerified()
+        && isOwner()
+        && isValidInvite(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(phoneKey)
+        && emailVerified()
+        && (
+          isOwner()
+          || getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.claimedInviteKey == phoneKey
+        );
     }
 
     match /batches/{batchId} {
@@ -356,6 +482,20 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && changedOnly(['read']);
       allow delete: if false;
+    }
+
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId) && (isOwner() || isApproved());
+      allow list: if isOwner() || isApproved();
+      allow create: if isValidId(announcementId) && emailVerified() && isOwner()
+        && isValidAnnouncement(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(announcementId) && emailVerified() && isOwner()
+        && isValidAnnouncement(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(announcementId) && emailVerified() && isOwner();
     }
   }
 }

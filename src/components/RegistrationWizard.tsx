@@ -4,7 +4,12 @@ import type {BatchRecord, ContentDoc, Relation, StudentRecord, UserProfile} from
 import {DEFAULT_TERMS_TEXT, RELATION_OPTIONS} from '../lib/constants';
 import {calculateAge, namesMatch, validatePhone} from '../lib/helpers';
 import {formatReadableError} from '../lib/firebase';
-import {resubmitRegistration, submitRegistration} from '../lib/firestoreApi';
+import {
+  claimInviteByPhone,
+  fetchInviteByPhone,
+  resubmitRegistration,
+  submitRegistration,
+} from '../lib/firestoreApi';
 import {BatchPicker} from './BatchPicker';
 import {BirthdayInput} from './BirthdayInput';
 import {OwnerSetupGuideModal} from './OwnerSetupGuideModal';
@@ -21,6 +26,7 @@ interface RegistrationWizardProps {
   existingUser?: UserProfile | null;
   existingStudent?: StudentRecord | null;
   onSubmitted: (submittedName: string) => void;
+  onInviteClaimed?: () => Promise<void>;
   onRefreshBatches: () => Promise<void>;
   onCheckOwnerAccess?: () => Promise<void>;
   onSignOut: () => void;
@@ -36,6 +42,7 @@ export function RegistrationWizard({
   existingUser,
   existingStudent,
   onSubmitted,
+  onInviteClaimed,
   onRefreshBatches,
   onCheckOwnerAccess,
   onSignOut,
@@ -64,6 +71,7 @@ export function RegistrationWizard({
   const [ownerGuideOpen, setOwnerGuideOpen] = useState(false);
 
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [checkingInvite, setCheckingInvite] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -123,10 +131,37 @@ export function RegistrationWizard({
     return Object.keys(next).length === 0;
   };
 
-  const handleNext = () => {
+  const handleNext = async () => {
     setSubmitError(null);
-    if (step === 1 && validateStep1()) setStep(2);
-    else if (step === 2 && validateStep2()) setStep(3);
+    if (step === 1) {
+      if (!validateStep1()) return;
+      if (mode === 'create' && onInviteClaimed) {
+        setCheckingInvite(true);
+        try {
+          const invite = await fetchInviteByPhone(countryCode, phone);
+          if (invite) {
+            await claimInviteByPhone({
+              uid,
+              email,
+              name: name.trim(),
+              countryCode,
+              phone,
+              invite,
+            });
+            await onInviteClaimed();
+            return;
+          }
+        } catch (error) {
+          setSubmitError(formatReadableError(error));
+          return;
+        } finally {
+          setCheckingInvite(false);
+        }
+      }
+      setStep(2);
+    } else if (step === 2 && validateStep2()) {
+      setStep(3);
+    }
   };
 
   const handleBack = () => {
@@ -250,8 +285,19 @@ export function RegistrationWizard({
                 error={errors.phone}
               />
 
-              <button type="button" onClick={handleNext} className="ndf-btn-primary mt-2 w-full">
-                <span>Next: Student details</span>
+              {submitError && (
+                <p className="rounded-[12px] bg-late-bg px-3.5 py-2.5 text-[13px] font-medium text-late-fg">
+                  {submitError}
+                </p>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void handleNext()}
+                disabled={checkingInvite}
+                className="ndf-btn-primary mt-2 w-full"
+              >
+                <span>{checkingInvite ? 'Checking your invite...' : 'Next: Student details'}</span>
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
@@ -321,7 +367,11 @@ export function RegistrationWizard({
                   <ArrowLeft className="h-4 w-4" aria-hidden="true" />
                   <span>Back</span>
                 </button>
-                <button type="button" onClick={handleNext} className="ndf-btn-primary flex-1">
+                <button
+                  type="button"
+                  onClick={() => void handleNext()}
+                  className="ndf-btn-primary flex-1"
+                >
                   <span>Next: Classes</span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </button>

@@ -11,15 +11,37 @@ import {Toast, type ToastMessage} from './components/Toast';
 import {WelcomeOverlay} from './components/WelcomeOverlay';
 import {auth, formatReadableError, googleProvider} from './lib/firebase';
 import {
+  claimInviteByEmail,
+  fetchAllFeesForOwner,
+  fetchAllNotificationsForOwner,
   fetchAllStudentsForOwner,
   fetchAllUsersForOwner,
+  fetchAnnouncements,
   fetchBatches,
   fetchContentDoc,
+  fetchExtraClasses,
+  fetchHolidays,
+  fetchInviteByPhone,
+  fetchInvitedStudentsByEmail,
+  fetchMyFees,
+  fetchMyNotifications,
   fetchMyStudents,
   fetchUserProfile,
   markWelcomeShown,
+  syncInvitesToExistingUser,
 } from './lib/firestoreApi';
-import type {BatchRecord, ContentDoc, StudentRecord, UserProfile} from './types';
+import {subscribeForegroundPush} from './lib/pushNotifications';
+import type {
+  AnnouncementRecord,
+  BatchRecord,
+  ContentDoc,
+  ExtraClassRecord,
+  FeeRecord,
+  HolidayRecord,
+  NotificationRecord,
+  StudentRecord,
+  UserProfile,
+} from './types';
 
 function AppShell() {
   const [authReady, setAuthReady] = useState(false);
@@ -35,10 +57,17 @@ function AppShell() {
   const [rules, setRules] = useState<ContentDoc | null>(null);
   const [terms, setTerms] = useState<ContentDoc | null>(null);
   const [myStudents, setMyStudents] = useState<StudentRecord[]>([]);
+  const [holidays, setHolidays] = useState<HolidayRecord[]>([]);
+  const [extraClasses, setExtraClasses] = useState<ExtraClassRecord[]>([]);
+  const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
+  const [myFees, setMyFees] = useState<FeeRecord[]>([]);
+  const [myNotifications, setMyNotifications] = useState<NotificationRecord[]>([]);
 
   // Owner-only collections
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [allStudents, setAllStudents] = useState<StudentRecord[]>([]);
+  const [allFees, setAllFees] = useState<FeeRecord[]>([]);
+  const [allNotifications, setAllNotifications] = useState<NotificationRecord[]>([]);
 
   // UI state
   const [welcomeName, setWelcomeName] = useState<string | null>(null);
@@ -55,12 +84,56 @@ function AppShell() {
     setDataLoading(true);
     setLoadError(null);
     try {
-      const [userDoc, batchList, rulesDoc, termsDoc] = await Promise.all([
+      let [userDoc, batchList, rulesDoc, termsDoc] = await Promise.all([
         fetchUserProfile(fbUser.uid),
         fetchBatches(),
         fetchContentDoc('rules'),
         fetchContentDoc('terms'),
       ]);
+
+      // Case 1: New user whose Google email matches an owner-added standalone student
+      if (!userDoc && fbUser.email && fbUser.emailVerified) {
+        try {
+          const invitedMatches = await fetchInvitedStudentsByEmail(fbUser.email);
+          if (invitedMatches.length > 0) {
+            await claimInviteByEmail({
+              uid: fbUser.uid,
+              email: fbUser.email,
+              displayName: fbUser.displayName || '',
+              matchedStudents: invitedMatches,
+            });
+            userDoc = await fetchUserProfile(fbUser.uid);
+            showToast('Welcome! Your details from NDF have been synced.');
+          }
+        } catch (err) {
+          showToast(formatReadableError(err), 'error');
+        }
+      }
+
+      // Case 2: Existing client account (pending, rejected, or approved) — check if NDF later added invites matching email or phone
+      if (userDoc && userDoc.role !== 'owner' && fbUser.emailVerified) {
+        try {
+          const [emailMatches, phoneInvite] = await Promise.all([
+            fbUser.email ? fetchInvitedStudentsByEmail(fbUser.email) : Promise.resolve([]),
+            userDoc.phone
+              ? fetchInviteByPhone(userDoc.countryCode || '+91', userDoc.phone)
+              : Promise.resolve(null),
+          ]);
+          if (emailMatches.length > 0 || phoneInvite) {
+            const synced = await syncInvitesToExistingUser({
+              uid: fbUser.uid,
+              matchedEmailStudents: emailMatches,
+              phoneInvite,
+            });
+            if (synced) {
+              userDoc = await fetchUserProfile(fbUser.uid);
+              showToast('New class details from NDF have been synced to your profile!');
+            }
+          }
+        } catch (err) {
+          showToast(formatReadableError(err), 'error');
+        }
+      }
 
       setProfile(userDoc);
       setBatches(batchList);
@@ -68,29 +141,76 @@ function AppShell() {
       setTerms(termsDoc);
 
       if (userDoc?.role === 'owner') {
-        const [usersList, studentsList] = await Promise.all([
-          fetchAllUsersForOwner(),
-          fetchAllStudentsForOwner(),
-        ]);
+        const [usersList, studentsList, holidaysList, extrasList, annList, feesList, notifsList] =
+          await Promise.all([
+            fetchAllUsersForOwner(),
+            fetchAllStudentsForOwner(),
+            fetchHolidays(),
+            fetchExtraClasses(),
+            fetchAnnouncements(),
+            fetchAllFeesForOwner(),
+            fetchAllNotificationsForOwner(),
+          ]);
         setAllUsers(usersList);
         setAllStudents(studentsList);
+        setHolidays(holidaysList);
+        setExtraClasses(extrasList);
+        setAnnouncements(annList);
+        setAllFees(feesList);
+        setAllNotifications(notifsList);
         setMyStudents([]);
+        setMyFees([]);
+        setMyNotifications([]);
+      } else if (userDoc?.status === 'approved') {
+        const [ownStudents, holidaysList, extrasList, annList, ownFees, ownNotifs] =
+          await Promise.all([
+            fetchMyStudents(fbUser.uid),
+            fetchHolidays(),
+            fetchExtraClasses(),
+            fetchAnnouncements(),
+            fetchMyFees(fbUser.uid),
+            fetchMyNotifications(fbUser.uid),
+          ]);
+        setMyStudents(ownStudents);
+        setHolidays(holidaysList);
+        setExtraClasses(extrasList);
+        setAnnouncements(annList);
+        setMyFees(ownFees);
+        setMyNotifications(ownNotifs);
+        setAllUsers([]);
+        setAllStudents([]);
+        setAllFees([]);
+        setAllNotifications([]);
       } else if (userDoc) {
         const ownStudents = await fetchMyStudents(fbUser.uid);
         setMyStudents(ownStudents);
+        setHolidays([]);
+        setExtraClasses([]);
+        setAnnouncements([]);
+        setMyFees([]);
+        setMyNotifications([]);
         setAllUsers([]);
         setAllStudents([]);
+        setAllFees([]);
+        setAllNotifications([]);
       } else {
         setMyStudents([]);
+        setHolidays([]);
+        setExtraClasses([]);
+        setAnnouncements([]);
+        setMyFees([]);
+        setMyNotifications([]);
         setAllUsers([]);
         setAllStudents([]);
+        setAllFees([]);
+        setAllNotifications([]);
       }
     } catch (error) {
       setLoadError(formatReadableError(error));
     } finally {
       setDataLoading(false);
     }
-  }, []);
+  }, [showToast]);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
@@ -103,13 +223,38 @@ function AppShell() {
       } else {
         setProfile(null);
         setMyStudents([]);
+        setHolidays([]);
+        setExtraClasses([]);
+        setAnnouncements([]);
+        setMyFees([]);
+        setMyNotifications([]);
         setAllUsers([]);
         setAllStudents([]);
+        setAllFees([]);
+        setAllNotifications([]);
         setLoadError(null);
       }
     });
     return unsubscribe;
   }, [loadAppData]);
+
+  useEffect(() => {
+    if (!authUser) return;
+    let cancelled = false;
+    let unsub: (() => void) | null = null;
+    void subscribeForegroundPush((title, body) => {
+      if (!cancelled) {
+        showToast(body ? `${title}: ${body}` : title);
+      }
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unsub = fn;
+    });
+    return () => {
+      cancelled = true;
+      if (unsub) unsub();
+    };
+  }, [authUser, showToast]);
 
   const handleSignIn = async () => {
     setSignInError(null);
@@ -227,6 +372,10 @@ function AppShell() {
             setWelcomeName(submittedName);
             await loadAppData(authUser);
           }}
+          onInviteClaimed={async () => {
+            showToast('Welcome! Your details from NDF have been synced.');
+            await loadAppData(authUser);
+          }}
           onRefreshBatches={handleRefreshBatchesOnly}
           onCheckOwnerAccess={handleRefresh}
           onSignOut={() => void handleSignOut()}
@@ -246,6 +395,11 @@ function AppShell() {
           allUsers={allUsers}
           allStudents={allStudents}
           batches={batches}
+          holidays={holidays}
+          extraClasses={extraClasses}
+          announcements={announcements}
+          fees={allFees}
+          notifications={allNotifications}
           rules={rules}
           terms={terms}
           onRefreshData={handleRefresh}
@@ -322,7 +476,13 @@ function AppShell() {
         user={profile}
         students={myStudents}
         batches={batches}
+        holidays={holidays}
+        extraClasses={extraClasses}
+        announcements={announcements}
+        fees={myFees}
+        notifications={myNotifications}
         rules={rules}
+        terms={terms}
         onRefreshData={handleRefresh}
         onUserUpdated={handleUserUpdated}
         onSignOut={() => void handleSignOut()}

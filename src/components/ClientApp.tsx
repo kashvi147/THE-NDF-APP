@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  Bell,
   Calendar,
   Check,
   ChevronRight,
@@ -16,18 +17,25 @@ import {
 } from 'lucide-react';
 import {useEffect, useMemo, useState} from 'react';
 import type {
+  AnnouncementRecord,
   BatchRecord,
   ClientMoreView,
   ClientTab,
   ContentDoc,
+  ExtraClassRecord,
+  FeeRecord,
+  HolidayRecord,
+  NotificationRecord,
   Relation,
   StudentRecord,
   UserProfile,
 } from '../types';
+import {formatDateLong, formatMonthTitle, getNowIST} from '../lib/calendar';
 import {DEFAULT_RULES_TEXT} from '../lib/constants';
 import {
   acknowledgeRules,
   addStudent,
+  completeInvitedProfile,
   markApprovedGreetingShown,
   softRemoveStudent,
   updateMyProfile,
@@ -37,16 +45,29 @@ import {formatReadableError} from '../lib/firebase';
 import {
   calculateAge,
   firstName,
+  formatBatchSchedule,
   formatBirthdayDisplay,
   formatPhoneDisplay,
   formatRupees,
+  formatTime12h,
   formatTimestampIST,
+  getFeeReminderInfo,
   relationLabel,
   validatePhone,
 } from '../lib/helpers';
-import {ComingSoonView} from './ComingSoonView';
+import {
+  dismissPushPrompt,
+  getNotificationPermission,
+  getPushSupportStatus,
+  wasPushPromptDismissed,
+} from '../lib/pushNotifications';
+import {ClassCalendar} from './ClassCalendar';
+import {ClientFeesView} from './ClientFeesView';
+import {CompleteInviteInfoModal} from './CompleteInviteInfoModal';
 import {ConfirmDialog} from './ConfirmDialog';
 import {PhoneInput} from './PhoneInput';
+import {PushPermissionModal} from './PushPermissionModal';
+import {PushSettingsCard} from './PushSettingsCard';
 import {PWAInstallButton} from './PWAInstallButton';
 import {StudentFormModal} from './StudentFormModal';
 
@@ -54,7 +75,13 @@ interface ClientAppProps {
   user: UserProfile;
   students: StudentRecord[];
   batches: BatchRecord[];
+  holidays: HolidayRecord[];
+  extraClasses: ExtraClassRecord[];
+  announcements: AnnouncementRecord[];
+  fees: FeeRecord[];
+  notifications: NotificationRecord[];
   rules: ContentDoc | null;
+  terms: ContentDoc | null;
   onRefreshData: () => Promise<void>;
   onUserUpdated: (patch: Partial<UserProfile>) => void;
   onSignOut: () => void;
@@ -65,7 +92,13 @@ export function ClientApp({
   user,
   students,
   batches,
+  holidays,
+  extraClasses,
+  announcements,
+  fees,
+  notifications,
   rules,
+  terms,
   onRefreshData,
   onUserUpdated,
   onSignOut,
@@ -90,8 +123,28 @@ export function ClientApp({
   // Rules ack
   const [rulesBusy, setRulesBusy] = useState(false);
 
-  // Post-approval greeting
+  // Post-approval greeting & invited-account info completion
   const [showApprovedBanner, setShowApprovedBanner] = useState(!user.approvedGreetingShown);
+  const [completeInfoOpen, setCompleteInfoOpen] = useState(false);
+  const [completeInfoBusy, setCompleteInfoBusy] = useState(false);
+
+  // Web Push consent-first prompt
+  const [showPushPromptBanner, setShowPushPromptBanner] = useState(false);
+  const [pushModalOpen, setPushModalOpen] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void getPushSupportStatus().then((status) => {
+      if (!active) return;
+      const perm = getNotificationPermission();
+      if (status === 'supported' && perm === 'default' && !wasPushPromptDismissed()) {
+        setShowPushPromptBanner(true);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     setProfileName(user.name);
@@ -101,10 +154,31 @@ export function ClientApp({
 
   const activeStudents = useMemo(() => students.filter((s) => s.active), [students]);
   const batchMap = useMemo(() => new Map(batches.map((b) => [b.id, b])), [batches]);
+  const clientBatchIdSet = useMemo(() => {
+    const ids = new Set<string>();
+    activeStudents.forEach((st) => st.batchIds.forEach((id) => ids.add(id)));
+    return ids;
+  }, [activeStudents]);
+  const visibleNotices = useMemo(() => {
+    const now = getNowIST();
+    const nowKey = `${now.date}T${now.time}`;
+    return announcements.filter((item) => {
+      if (item.status !== 'scheduled') return false;
+      if (item.scheduledAt > nowKey) return false;
+      if (item.allBatches) return true;
+      return item.batchIds.some((id) => clientBatchIdSet.has(id));
+    });
+  }, [announcements, clientBatchIdSet]);
 
   const rulesVersion = rules?.version ?? 1;
   const rulesText = rules?.text || DEFAULT_RULES_TEXT;
   const needsRulesAck = (user.rulesVersionAccepted ?? 0) < rulesVersion;
+  const missingBirthdays = useMemo(
+    () => activeStudents.filter((s) => !s.birthday),
+    [activeStudents],
+  );
+  const needsMoreInfo =
+    Boolean(user.needsInfo) || missingBirthdays.length > 0 || !user.guardianConsent;
 
   const estimatedMonthlyTotal = useMemo(() => {
     return activeStudents.reduce((sum, st) => {
@@ -112,6 +186,27 @@ export function ClientApp({
       return sum + stTotal;
     }, 0);
   }, [activeStudents, batchMap]);
+
+  const dueOrPendingFees = useMemo(
+    () => fees.filter((f) => f.status === 'due' || f.status === 'pending'),
+    [fees],
+  );
+
+  const activeFeeReminders = useMemo(() => {
+    const todayIST = getNowIST().date;
+    return fees
+      .filter((f) => f.status === 'due')
+      .map((f) => ({
+        fee: f,
+        info: getFeeReminderInfo({
+          month: f.month,
+          monthTitle: formatMonthTitle(f.month),
+          amount: f.baseAmount,
+          todayIST,
+        }),
+      }))
+      .filter((entry) => entry.info.stage === 'day4' || entry.info.stage === 'day5');
+  }, [fees]);
 
   const dismissApprovedGreeting = async () => {
     setShowApprovedBanner(false);
@@ -133,6 +228,50 @@ export function ClientApp({
       showToast(formatReadableError(error), 'error');
     } finally {
       setRulesBusy(false);
+    }
+  };
+
+  const handleCompleteInviteInfo = async (data: {
+    name: string;
+    countryCode: string;
+    phone: string;
+    termsVersion: number;
+    studentBirthdays: Record<string, string>;
+  }) => {
+    setCompleteInfoBusy(true);
+    try {
+      const studentUpdates = activeStudents
+        .filter((st) => data.studentBirthdays[st.id] && data.studentBirthdays[st.id] !== st.birthday)
+        .map((st) => ({
+          id: st.id,
+          name: st.name,
+          relation: st.relation,
+          birthday: data.studentBirthdays[st.id],
+          batchIds: st.batchIds,
+        }));
+      await completeInvitedProfile({
+        uid: user.uid,
+        name: data.name,
+        countryCode: data.countryCode,
+        phone: data.phone,
+        termsVersion: data.termsVersion,
+        studentUpdates,
+      });
+      setCompleteInfoOpen(false);
+      onUserUpdated({
+        name: data.name,
+        countryCode: data.countryCode,
+        phone: data.phone,
+        termsVersion: data.termsVersion,
+        guardianConsent: true,
+        needsInfo: false,
+      });
+      showToast('Thank you! Your profile is all set.');
+      await onRefreshData();
+    } catch (error) {
+      showToast(formatReadableError(error), 'error');
+    } finally {
+      setCompleteInfoBusy(false);
     }
   };
 
@@ -308,8 +447,9 @@ export function ClientApp({
                         {relationLabel(student.relation)}
                         <span aria-hidden="true"> · </span>
                         <span className="tabular-nums">
-                          {formatBirthdayDisplay(student.birthday)}
-                          {age !== null ? ` (${age} yrs)` : ''}
+                          {student.birthday
+                            ? `${formatBirthdayDisplay(student.birthday)}${age !== null ? ` (${age} yrs)` : ''}`
+                            : 'Birthday not added'}
                         </span>
                       </p>
                     </div>
@@ -412,6 +552,18 @@ export function ClientApp({
             </button>
             <button
               type="button"
+              onClick={() => openMoreSubView('notices')}
+              className={`flex min-h-[44px] w-full items-center gap-3 rounded-[12px] px-3.5 text-[14px] font-medium transition ${
+                tab === 'more' && moreView === 'notices'
+                  ? 'bg-plum-soft/70 text-plum'
+                  : 'text-muted hover:bg-canvas hover:text-ink'
+              }`}
+            >
+              <Bell className="h-4 w-4" aria-hidden="true" />
+              <span>Notices</span>
+            </button>
+            <button
+              type="button"
               onClick={() => openMoreSubView('rules')}
               className={`flex min-h-[44px] w-full items-center gap-3 rounded-[12px] px-3.5 text-[14px] font-medium transition ${
                 tab === 'more' && moreView === 'rules'
@@ -484,7 +636,76 @@ export function ClientApp({
               </p>
             </div>
 
-            {showApprovedBanner && (
+            {activeFeeReminders.length > 0 && (
+              <div
+                className={`rounded-[16px] border p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between ${
+                  activeFeeReminders.some((r) => r.info.stage === 'day5')
+                    ? 'border-late-fg/30 bg-late-bg text-late-fg'
+                    : 'border-pending-fg/30 bg-pending-bg text-pending-fg'
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="text-[14px] font-bold">Fee reminder</div>
+                  <p className="text-[13px] leading-relaxed text-ink">
+                    {activeFeeReminders[0].info.message}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTab('fees')}
+                  className="ndf-btn-primary shrink-0 min-h-[42px] px-4 text-[13px] whitespace-nowrap"
+                >
+                  Open fees
+                </button>
+              </div>
+            )}
+
+            {needsMoreInfo && (
+              <div className="rounded-[18px] bg-plum p-5 text-white">
+                <p className="text-[17px] font-bold">
+                  Welcome, {firstName(user.name)}! More information needed
+                </p>
+                <p className="mt-1 text-[14px] leading-relaxed text-white/85">
+                  {activeStudents.length > 0 ? (
+                    <>
+                      NDF enrolled{' '}
+                      {activeStudents.map((st, idx) => {
+                        const batchNames = st.batchIds
+                          .map((id) => batchMap.get(id)?.name || id)
+                          .join(', ');
+                        return (
+                          <span key={st.id}>
+                            {idx > 0 ? (idx === activeStudents.length - 1 ? ' and ' : ', ') : ''}
+                            <strong className="font-semibold text-white">{st.name}</strong>
+                            {batchNames ? (
+                              <>
+                                {' '}
+                                in <strong className="font-semibold text-white">{batchNames}</strong>
+                              </>
+                            ) : null}
+                          </span>
+                        );
+                      })}
+                      .{' '}
+                    </>
+                  ) : (
+                    <>NDF already synced your class details so you don&apos;t have to fill them again. </>
+                  )}
+                  Please review your info
+                  {missingBirthdays.length > 0 ? ', add any missing birthday,' : ''} and accept the
+                  Terms and Conditions.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setCompleteInfoOpen(true)}
+                  className="mt-4 inline-flex min-h-[44px] items-center justify-center rounded-[12px] bg-white px-4 text-[14px] font-semibold text-plum hover:bg-plum-soft"
+                >
+                  Complete details
+                </button>
+              </div>
+            )}
+
+            {showApprovedBanner && !needsMoreInfo && (
               <div className="rounded-[18px] bg-plum p-5 text-white">
                 <p className="text-[17px] font-bold">
                   You&apos;re in, {firstName(user.name)}. See you in class.
@@ -562,33 +783,139 @@ export function ClientApp({
                   </div>
                   <p className="mt-1 text-[13px] leading-relaxed text-muted">
                     Combined fee for {activeStudents.length} active{' '}
-                    {activeStudents.length === 1 ? 'student' : 'students'}. Online fee tracking and
-                    Paid buttons arrive in Stage 3.
+                    {activeStudents.length === 1 ? 'student' : 'students'}.
+                    {dueOrPendingFees.length > 0
+                      ? ` ${dueOrPendingFees.length} monthly ${dueOrPendingFees.length === 1 ? 'bill is' : 'bills are'} open.`
+                      : fees.length > 0
+                        ? ' All generated monthly fees are paid.'
+                        : ' Bills appear here once generated by NDF.'}
                   </p>
                 </div>
-                <div className="mt-4 pt-3 border-t border-line text-[13px] text-muted">
-                  Class calendar &amp; reminders arrive in upcoming stages.
+                <div className="mt-4 flex flex-wrap gap-4 pt-3 border-t border-line">
+                  <button
+                    type="button"
+                    onClick={() => setTab('fees')}
+                    className="text-[13px] font-semibold text-plum hover:underline"
+                  >
+                    Open fees
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTab('calendar')}
+                    className="text-[13px] font-semibold text-plum hover:underline"
+                  >
+                    Open class calendar
+                  </button>
                 </div>
               </div>
             </div>
+
+            {visibleNotices.length > 0 && (
+              <div className="ndf-card p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Bell className="h-4 w-4 text-plum" aria-hidden="true" />
+                    <h2 className="text-[17px] font-semibold text-ink">Latest notices</h2>
+                  </div>
+                  {visibleNotices.length > 2 && (
+                    <button
+                      type="button"
+                      onClick={() => openMoreSubView('notices')}
+                      className="text-[13px] font-semibold text-plum hover:underline"
+                    >
+                      View all ({visibleNotices.length})
+                    </button>
+                  )}
+                </div>
+                <ul className="space-y-2.5">
+                  {visibleNotices.slice(0, 2).map((notice) => (
+                    <li
+                      key={notice.id}
+                      className="rounded-[14px] border border-line bg-canvas p-3.5"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="text-[15px] font-bold text-ink">{notice.title}</div>
+                        <span className="shrink-0 rounded-full bg-plum-soft px-2.5 py-0.5 text-[11px] font-semibold text-plum">
+                          Event
+                        </span>
+                      </div>
+                      <p className="mt-1 whitespace-pre-line text-[14px] leading-relaxed text-ink">
+                        {notice.message}
+                      </p>
+                      <div className="mt-1.5 text-[12px] text-muted tabular-nums">
+                        {formatDateLong(notice.scheduledDate)} · {formatTime12h(notice.scheduledTime)}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {showPushPromptBanner && (
+              <div className="ndf-card border-plum/30 bg-plum-soft/45 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-plum text-white">
+                    <Bell className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <div className="text-[14px] font-bold text-ink">
+                      Want class &amp; fee reminders?
+                    </div>
+                    <p className="mt-0.5 text-[13px] text-muted">
+                      See what alerts NDF sends before deciding whether to turn on notifications.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      dismissPushPrompt();
+                      setShowPushPromptBanner(false);
+                    }}
+                    className="ndf-btn-ghost min-h-[40px] px-3 text-[13px]"
+                  >
+                    Not now
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPushModalOpen(true)}
+                    className="ndf-btn-primary min-h-[40px] px-3.5 text-[13px] whitespace-nowrap"
+                  >
+                    Learn more
+                  </button>
+                </div>
+              </div>
+            )}
 
             <PWAInstallButton variant="card" />
           </div>
         )}
 
         {tab === 'calendar' && (
-          <ComingSoonView
-            title="Calendar"
-            stageLabel="Stage 2"
-            description="Your monthly class calendar, automatically marked held classes, studio holidays, and extra classes will appear here."
-          />
+          <div className="space-y-5">
+            <div>
+              <h1 className="text-[24px] font-bold tracking-tight text-ink">Calendar</h1>
+              <p className="mt-1 text-[14px] text-muted">
+                Your students&apos; classes, holidays, and extra sessions
+              </p>
+            </div>
+            <ClassCalendar
+              mode="client"
+              batches={batches}
+              holidays={holidays}
+              extraClasses={extraClasses}
+              students={activeStudents}
+            />
+          </div>
         )}
 
         {tab === 'fees' && (
-          <ComingSoonView
-            title="Fees"
-            stageLabel="Stage 3"
-            description="Monthly fee status, Paid online and Paid in cash buttons, and payment history will appear here."
+          <ClientFeesView
+            fees={fees}
+            notifications={notifications}
+            onRefreshData={onRefreshData}
+            showToast={showToast}
           />
         )}
 
@@ -613,6 +940,27 @@ export function ClientApp({
                     <div className="text-[15px] font-semibold text-ink">Students</div>
                     <div className="text-[13px] text-muted">
                       {activeStudents.length} active {activeStudents.length === 1 ? 'student' : 'students'}
+                    </div>
+                  </div>
+                </div>
+                <ChevronRight className="h-5 w-5 text-muted" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMoreView('notices')}
+                className="flex min-h-[64px] w-full items-center justify-between px-5 text-left transition hover:bg-canvas"
+              >
+                <div className="flex items-center gap-3.5">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-plum-soft text-plum">
+                    <Bell className="h-5 w-5" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <div className="text-[15px] font-semibold text-ink">Notices &amp; events</div>
+                    <div className="text-[13px] text-muted">
+                      {visibleNotices.length === 0
+                        ? 'No notices yet'
+                        : `${visibleNotices.length} ${visibleNotices.length === 1 ? 'message' : 'messages'} from NDF`}
                     </div>
                   </div>
                 </div>
@@ -668,6 +1016,49 @@ export function ClientApp({
         )}
 
         {tab === 'more' && moreView === 'students' && renderStudentsList()}
+
+        {tab === 'more' && moreView === 'notices' && (
+          <div className="space-y-5">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setMoreView('menu')}
+                aria-label="Back to More"
+                className="flex min-h-[44px] min-w-[44px] -ml-2 items-center justify-center rounded-full text-muted hover:bg-plum-soft hover:text-ink lg:hidden"
+              >
+                <ArrowLeft className="h-5 w-5" />
+              </button>
+              <h1 className="text-[24px] font-bold tracking-tight text-ink">Notices &amp; events</h1>
+            </div>
+
+            <PushSettingsCard uid={user.uid} role="client" showToast={showToast} />
+
+            {visibleNotices.length === 0 ? (
+              <div className="ndf-card p-6 text-center text-[15px] text-muted">
+                Nothing here yet.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {visibleNotices.map((notice) => (
+                  <div key={notice.id} className="ndf-card p-5">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <h2 className="text-[16px] font-bold text-ink">{notice.title}</h2>
+                      <span className="shrink-0 rounded-full bg-plum-soft px-2.5 py-0.5 text-[12px] font-semibold text-plum">
+                        Event
+                      </span>
+                    </div>
+                    <p className="mt-2 whitespace-pre-line text-[14px] leading-relaxed text-ink">
+                      {notice.message}
+                    </p>
+                    <p className="mt-3 text-[12px] text-muted tabular-nums">
+                      {formatDateLong(notice.scheduledDate)} · {formatTime12h(notice.scheduledTime)} IST
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {tab === 'more' && moreView === 'rules' && (
           <div className="space-y-5">
@@ -745,6 +1136,76 @@ export function ClientApp({
               </button>
             </form>
 
+            <div className="ndf-card p-5 sm:p-6 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[18px] font-bold text-ink">Enrolled classes</h2>
+                <button
+                  type="button"
+                  onClick={() => setMoreView('students')}
+                  className="text-[13px] font-semibold text-plum hover:underline"
+                >
+                  Manage students
+                </button>
+              </div>
+              {activeStudents.length === 0 ? (
+                <p className="text-[14px] text-muted">No active class enrollments yet.</p>
+              ) : (
+                <div className="space-y-4">
+                  {activeStudents.map((st) => {
+                    const age = calculateAge(st.birthday);
+                    return (
+                      <div
+                        key={st.id}
+                        className="rounded-[14px] border border-line bg-canvas p-4 space-y-3"
+                      >
+                        <div>
+                          <div className="text-[15px] font-bold text-ink">{st.name}</div>
+                          <div className="mt-0.5 text-[13px] text-muted">
+                            {relationLabel(st.relation)}
+                            <span aria-hidden="true"> · </span>
+                            <span className="tabular-nums">
+                              {st.birthday
+                                ? `${formatBirthdayDisplay(st.birthday)}${age !== null ? ` (${age} yrs)` : ''}`
+                                : 'Birthday not added'}
+                            </span>
+                          </div>
+                        </div>
+
+                        {st.batchIds.length > 0 && (
+                          <ul className="divide-y divide-line border-t border-line">
+                            {st.batchIds.map((id) => {
+                              const batch = batchMap.get(id);
+                              return (
+                                <li key={id} className="flex items-start justify-between gap-3 py-2.5">
+                                  <div className="min-w-0">
+                                    <div className="text-[14px] font-semibold text-ink">
+                                      {batch?.name || id}
+                                    </div>
+                                    {batch && (
+                                      <div className="mt-0.5 text-[12px] text-muted">
+                                        {formatBatchSchedule(batch)}
+                                      </div>
+                                    )}
+                                  </div>
+                                  {batch && (
+                                    <span className="shrink-0 text-[13px] font-semibold text-plum tabular-nums">
+                                      {formatRupees(batch.fee)}/mo
+                                    </span>
+                                  )}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <PushSettingsCard uid={user.uid} role="client" showToast={showToast} />
+
             <PWAInstallButton variant="card" />
 
             <button type="button" onClick={onSignOut} className="ndf-btn-ghost w-full lg:hidden">
@@ -796,6 +1257,37 @@ export function ClientApp({
         onClose={() => {
           setStudentModalOpen(false);
           setEditingStudent(null);
+        }}
+      />
+
+      <CompleteInviteInfoModal
+        open={completeInfoOpen}
+        user={user}
+        students={activeStudents}
+        terms={terms}
+        busy={completeInfoBusy}
+        onSubmit={handleCompleteInviteInfo}
+        onClose={() => setCompleteInfoOpen(false)}
+      />
+
+      <PushPermissionModal
+        open={pushModalOpen}
+        uid={user.uid}
+        role="client"
+        onEnabled={() => {
+          setPushModalOpen(false);
+          setShowPushPromptBanner(false);
+          dismissPushPrompt();
+          showToast('Notifications turned on for this device.');
+        }}
+        onDismiss={() => {
+          setPushModalOpen(false);
+          setShowPushPromptBanner(false);
+          dismissPushPrompt();
+        }}
+        onError={(msg) => {
+          setPushModalOpen(false);
+          showToast(msg, 'error');
         }}
       />
 

@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  Bell,
   CalendarDays,
   CalendarPlus,
   Check,
@@ -9,52 +10,88 @@ import {
   FileText,
   Home,
   Layers,
+  Link2,
   LogOut,
   Menu,
   MessageCircle,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
+  UserPlus,
   Users,
   Wallet,
   X,
 } from 'lucide-react';
 import {useMemo, useState} from 'react';
 import type {
+  AnnouncementRecord,
+  BatchGroup,
   BatchRecord,
+  BatchSchedule,
   ContentDoc,
+  ExtraClassRecord,
+  FeeRecord,
+  HolidayRecord,
+  NotificationRecord,
   OwnerMoreView,
   OwnerTab,
   Relation,
   StudentRecord,
   UserProfile,
 } from '../types';
-import {DEFAULT_RULES_TEXT, DEFAULT_TERMS_TEXT} from '../lib/constants';
+import {buildDaySessions, getCurrentSchedule, getNowIST} from '../lib/calendar';
 import {
+  DEFAULT_RULES_TEXT,
+  DEFAULT_TERMS_TEXT,
+  DEFAULT_TEST_LAUNCH_DATE,
+} from '../lib/constants';
+import {
+  addStandaloneStudent,
   addStudent,
+  addStudentForExistingClient,
   approveUser,
+  backdateBatchSchedulesStart,
+  createBatch,
+  linkStandaloneStudentToUser,
   loadStartingBatches,
   rejectUser,
+  removeStandaloneInviteEntry,
+  repairStandaloneInviteDocs,
   saveContentDoc,
   seedStartingData,
   softRemoveStudent,
+  updateBatch,
+  updateStandaloneStudent,
   updateStudent,
 } from '../lib/firestoreApi';
 import {formatReadableError} from '../lib/firebase';
 import {
+  buildInvitePhoneKey,
+  buildStudentInviteMessage,
+  buildWhatsAppUrl,
   calculateAge,
   firstName,
   formatBatchSchedule,
   formatBirthdayDisplay,
   formatPhoneDisplay,
   formatRupees,
+  formatTime12h,
   formatTimestampIST,
   relationLabel,
 } from '../lib/helpers';
-import {ComingSoonView} from './ComingSoonView';
+import {BatchEditModal} from './BatchEditModal';
 import {ConfirmDialog} from './ConfirmDialog';
+import {OwnerFeesManager} from './OwnerFeesManager';
+import {OwnerNotificationsManager} from './OwnerNotificationsManager';
+import {OwnerScheduleManager, type ScheduleSubTab} from './OwnerScheduleManager';
+import {PushSettingsCard} from './PushSettingsCard';
 import {PWAInstallButton} from './PWAInstallButton';
+import {
+  StandaloneStudentModal,
+  type StandaloneStudentPayload,
+} from './StandaloneStudentModal';
 import {StudentFormModal} from './StudentFormModal';
 
 interface OwnerAppProps {
@@ -62,6 +99,11 @@ interface OwnerAppProps {
   allUsers: UserProfile[];
   allStudents: StudentRecord[];
   batches: BatchRecord[];
+  holidays: HolidayRecord[];
+  extraClasses: ExtraClassRecord[];
+  announcements: AnnouncementRecord[];
+  fees: FeeRecord[];
+  notifications: NotificationRecord[];
   rules: ContentDoc | null;
   terms: ContentDoc | null;
   onRefreshData: () => Promise<void>;
@@ -74,6 +116,11 @@ export function OwnerApp({
   allUsers,
   allStudents,
   batches,
+  holidays,
+  extraClasses,
+  announcements,
+  fees,
+  notifications,
   rules,
   terms,
   onRefreshData,
@@ -103,14 +150,28 @@ export function OwnerApp({
   const [addStudentOwnerPick, setAddStudentOwnerPick] = useState<string>('');
   const [pickClientModalOpen, setPickClientModalOpen] = useState(false);
   const [studentModalOpen, setStudentModalOpen] = useState(false);
+  const [standaloneModalOpen, setStandaloneModalOpen] = useState(false);
   const [editingStudent, setEditingStudent] = useState<StudentRecord | null>(null);
+  const [editingStandaloneStudent, setEditingStandaloneStudent] =
+    useState<StudentRecord | null>(null);
   const [removingStudent, setRemovingStudent] = useState<StudentRecord | null>(null);
   const [studentBusy, setStudentBusy] = useState(false);
+  const [linkingStudentId, setLinkingStudentId] = useState<string | null>(null);
+  const [syncRepairBusy, setSyncRepairBusy] = useState(false);
 
   // Rules & Terms editor
   const [editingDoc, setEditingDoc] = useState<'rules' | 'terms'>('rules');
   const [draftText, setDraftText] = useState(rules?.text || DEFAULT_RULES_TEXT);
   const [docBusy, setDocBusy] = useState(false);
+
+  // Stage 2: Batches & schedule manager
+  const [batchModalOpen, setBatchModalOpen] = useState(false);
+  const [batchModalMode, setBatchModalMode] = useState<'create' | 'edit'>('edit');
+  const [editingBatch, setEditingBatch] = useState<BatchRecord | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [backdatingBatches, setBackdatingBatches] = useState(false);
+  const [scheduleInitTab, setScheduleInitTab] = useState<ScheduleSubTab>('calendar');
+  const [scheduleOpenAction, setScheduleOpenAction] = useState<'holiday' | 'extra' | null>(null);
 
   const clientUsers = useMemo(() => allUsers.filter((u) => u.role === 'client'), [allUsers]);
   const approvedClients = useMemo(
@@ -124,6 +185,14 @@ export function OwnerApp({
   const rejectedClients = useMemo(
     () => clientUsers.filter((u) => u.status === 'rejected'),
     [clientUsers],
+  );
+  const pendingFees = useMemo(
+    () => fees.filter((f) => f.status === 'pending'),
+    [fees],
+  );
+  const dueFees = useMemo(
+    () => fees.filter((f) => f.status === 'due'),
+    [fees],
   );
 
   const userMap = useMemo(() => new Map(allUsers.map((u) => [u.uid, u])), [allUsers]);
@@ -141,6 +210,48 @@ export function OwnerApp({
     return map;
   }, [allStudents]);
 
+  const findMatchingClient = (
+    countryCode: string | undefined,
+    phone: string | undefined,
+    email: string | undefined,
+  ): UserProfile | undefined => {
+    const phoneKey = phone ? buildInvitePhoneKey(countryCode || '+91', phone) : '';
+    const lowerEmail = email?.trim().toLowerCase() || '';
+    return clientUsers.find((u) => {
+      if (phoneKey && u.phone && buildInvitePhoneKey(u.countryCode || '+91', u.phone) === phoneKey) {
+        return true;
+      }
+      if (lowerEmail && u.email && u.email.trim().toLowerCase() === lowerEmail) {
+        return true;
+      }
+      return false;
+    });
+  };
+
+  const unlinkedMatches = useMemo(() => {
+    const list: {student: StudentRecord; user: UserProfile}[] = [];
+    for (const s of activeStudents) {
+      if (!s.standalone) continue;
+      const matched = findMatchingClient(s.contactCountryCode, s.contactPhone, s.contactEmail);
+      if (matched) list.push({student: s, user: matched});
+    }
+    return list;
+  }, [activeStudents, clientUsers]);
+
+  const unlinkedMatchMap = useMemo(
+    () => new Map(unlinkedMatches.map((m) => [m.student.id, m.user])),
+    [unlinkedMatches],
+  );
+
+  const missingInviteKeys = useMemo(() => {
+    return activeStudents.filter((s) => {
+      if (!s.standalone || !s.contactPhone) return false;
+      const expectedKey = buildInvitePhoneKey(s.contactCountryCode || '+91', s.contactPhone);
+      const emailNeedsLower = Boolean(s.contactEmail && s.contactEmail !== s.contactEmail.trim().toLowerCase());
+      return s.invitePhoneKey !== expectedKey || emailNeedsLower;
+    });
+  }, [activeStudents]);
+
   const filteredStudents = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
     if (!q) return activeStudents;
@@ -149,13 +260,36 @@ export function OwnerApp({
       return (
         s.name.toLowerCase().includes(q) ||
         (parent?.name.toLowerCase().includes(q) ?? false) ||
-        (parent?.phone.includes(q) ?? false)
+        (parent?.phone.includes(q) ?? false) ||
+        (s.contactName?.toLowerCase().includes(q) ?? false) ||
+        (s.contactPhone?.includes(q) ?? false) ||
+        (s.contactEmail?.toLowerCase().includes(q) ?? false)
       );
     });
   }, [activeStudents, studentSearch, userMap]);
 
   const needsSeed = batches.length < 10 || !rules || !terms;
   const missingBatches = batches.length < 10;
+  const batchesAfterTestDate = useMemo(
+    () =>
+      batches.some(
+        (b) => b.schedules.length > 0 && b.schedules[0].from > DEFAULT_TEST_LAUNCH_DATE,
+      ),
+    [batches],
+  );
+  const todayIST = getNowIST();
+  const todaySessions = useMemo(
+    () =>
+      buildDaySessions({
+        dateStr: todayIST.date,
+        batches,
+        batchIds: batches.map((b) => b.id),
+        holidays,
+        extraClasses,
+        nowIST: todayIST,
+      }),
+    [todayIST, batches, holidays, extraClasses],
+  );
 
   const extractDetailedError = (error: unknown): string => {
     const friendly = formatReadableError(error);
@@ -217,6 +351,82 @@ export function OwnerApp({
       showToast(formatReadableError(error), 'error');
     } finally {
       setSeeding(false);
+    }
+  };
+
+  const handleCreateBatch = async (
+    batchId: string,
+    data: {
+      name: string;
+      className: string;
+      group: BatchGroup;
+      fee: number;
+      schedules: BatchSchedule[];
+      active: boolean;
+    },
+  ) => {
+    setBatchBusy(true);
+    try {
+      await createBatch(batchId, data);
+      showToast(`${data.name} created.`);
+      setBatchModalOpen(false);
+      setEditingBatch(null);
+      await onRefreshData();
+    } catch (error) {
+      const msg = formatReadableError(error);
+      showToast(msg, 'error');
+      throw error;
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleSaveBatch = async (
+    batchId: string,
+    data: {
+      name: string;
+      className: string;
+      group: BatchGroup;
+      fee: number;
+      schedules: BatchSchedule[];
+      active: boolean;
+    },
+  ) => {
+    setBatchBusy(true);
+    try {
+      await updateBatch(batchId, data);
+      showToast(`${data.name} saved.`);
+      setBatchModalOpen(false);
+      setEditingBatch(null);
+      await onRefreshData();
+    } catch (error) {
+      const msg = formatReadableError(error);
+      showToast(msg, 'error');
+      throw error;
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleBackdateToDec1 = async () => {
+    setBackdatingBatches(true);
+    setBatchLoadError(null);
+    setBatchLoadNotice(null);
+    try {
+      const updated = await backdateBatchSchedulesStart(batches, DEFAULT_TEST_LAUNCH_DATE);
+      await onRefreshData();
+      const msg =
+        updated === 0
+          ? `All batch schedules already start on or before ${DEFAULT_TEST_LAUNCH_DATE}.`
+          : `Updated ${updated} ${updated === 1 ? 'batch' : 'batches'} to start from ${DEFAULT_TEST_LAUNCH_DATE}.`;
+      setBatchLoadNotice(msg);
+      showToast(msg);
+    } catch (error) {
+      const detail = extractDetailedError(error);
+      setBatchLoadError(detail);
+      showToast(formatReadableError(error), 'error');
+    } finally {
+      setBackdatingBatches(false);
     }
   };
 
@@ -309,11 +519,117 @@ export function OwnerApp({
     }
   };
 
+  const handleSaveStandaloneStudent = async (data: StandaloneStudentPayload) => {
+    setStudentBusy(true);
+    try {
+      if (editingStandaloneStudent) {
+        await updateStandaloneStudent(editingStandaloneStudent, {
+          name: data.name,
+          relation: data.relation,
+          birthday: data.birthday,
+          batchIds: data.batchIds,
+          contactName: data.contactName,
+          contactCountryCode: data.contactCountryCode,
+          contactPhone: data.contactPhone,
+          contactEmail: data.contactEmail,
+        });
+        showToast(`${data.name} updated.`);
+        setStandaloneModalOpen(false);
+        setEditingStandaloneStudent(null);
+      } else {
+        const matched = findMatchingClient(
+          data.contactCountryCode,
+          data.contactPhone,
+          data.contactEmail,
+        );
+        if (matched) {
+          await addStudentForExistingClient({
+            targetUserId: matched.uid,
+            name: data.name,
+            relation: data.relation,
+            birthday: data.birthday,
+            batchIds: data.batchIds,
+          });
+          showToast(`Synced directly to ${matched.name}'s account!`);
+        } else {
+          await addStandaloneStudent({
+            name: data.name,
+            relation: data.relation,
+            birthday: data.birthday,
+            batchIds: data.batchIds,
+            contactName: data.contactName,
+            contactCountryCode: data.contactCountryCode,
+            contactPhone: data.contactPhone,
+            contactEmail: data.contactEmail || undefined,
+          });
+          showToast(`${data.name} added. Send the WhatsApp invite below.`);
+        }
+      }
+      await onRefreshData();
+    } catch (error) {
+      showToast(formatReadableError(error), 'error');
+      throw error;
+    } finally {
+      setStudentBusy(false);
+    }
+  };
+
+  const handleLinkStudent = async (student: StudentRecord, targetUser: UserProfile) => {
+    setLinkingStudentId(student.id);
+    try {
+      await linkStandaloneStudentToUser(student, targetUser.uid);
+      showToast(`${student.name} linked to ${targetUser.name}'s account!`);
+      await onRefreshData();
+    } catch (error) {
+      showToast(formatReadableError(error), 'error');
+    } finally {
+      setLinkingStudentId(null);
+    }
+  };
+
+  const handleLinkAllMatched = async () => {
+    if (unlinkedMatches.length === 0) return;
+    setSyncRepairBusy(true);
+    try {
+      for (const match of unlinkedMatches) {
+        await linkStandaloneStudentToUser(match.student, match.user.uid);
+      }
+      showToast(
+        `Linked ${unlinkedMatches.length} matched ${unlinkedMatches.length === 1 ? 'student' : 'students'} to existing accounts.`,
+      );
+      await onRefreshData();
+    } catch (error) {
+      showToast(formatReadableError(error), 'error');
+    } finally {
+      setSyncRepairBusy(false);
+    }
+  };
+
+  const handleRepairInviteDocs = async () => {
+    setSyncRepairBusy(true);
+    try {
+      const count = await repairStandaloneInviteDocs(activeStudents.filter((s) => s.standalone));
+      showToast(
+        count === 0
+          ? 'All invited students are already ready for phone sync.'
+          : `Phone sync enabled for ${count} ${count === 1 ? 'invite' : 'invites'}.`,
+      );
+      await onRefreshData();
+    } catch (error) {
+      showToast(formatReadableError(error), 'error');
+    } finally {
+      setSyncRepairBusy(false);
+    }
+  };
+
   const handleConfirmRemove = async () => {
     if (!removingStudent) return;
     setStudentBusy(true);
     try {
       await softRemoveStudent(removingStudent.id);
+      if (removingStudent.standalone) {
+        await removeStandaloneInviteEntry(removingStudent);
+      }
       showToast(`${removingStudent.name} removed. Fee history is kept.`);
       setRemovingStudent(null);
       await onRefreshData();
@@ -422,15 +738,34 @@ export function OwnerApp({
             </button>
             <button
               type="button"
-              onClick={() => openMoreSubView('fees')}
+              onClick={() => openMoreSubView('notifications')}
               className={`flex min-h-[44px] w-full items-center gap-3 rounded-[12px] px-3.5 text-[14px] font-medium transition ${
+                tab === 'more' && moreView === 'notifications'
+                  ? 'bg-plum-soft/70 text-plum'
+                  : 'text-muted hover:bg-canvas hover:text-ink'
+              }`}
+            >
+              <Bell className="h-4 w-4" aria-hidden="true" />
+              <span>Event notices</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openMoreSubView('fees')}
+              className={`flex min-h-[44px] w-full items-center justify-between gap-3 rounded-[12px] px-3.5 text-[14px] font-medium transition ${
                 tab === 'more' && moreView === 'fees'
                   ? 'bg-plum-soft/70 text-plum'
                   : 'text-muted hover:bg-canvas hover:text-ink'
               }`}
             >
-              <Wallet className="h-4 w-4" aria-hidden="true" />
-              <span>Fees</span>
+              <span className="flex items-center gap-3">
+                <Wallet className="h-4 w-4" aria-hidden="true" />
+                <span>Fees</span>
+              </span>
+              {pendingFees.length > 0 && (
+                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-plum px-1.5 text-[11px] font-bold text-white tabular-nums">
+                  {pendingFees.length}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -588,13 +923,18 @@ export function OwnerApp({
               </button>
               <button
                 type="button"
-                onClick={() => openMoreSubView('batches')}
+                onClick={() => openMoreSubView('fees')}
                 className="ndf-card p-4 text-left transition hover:border-plum/40"
               >
-                <div className="text-[13px] text-muted">Starting batches</div>
+                <div className="text-[13px] text-muted">Due fees</div>
                 <div className="mt-1 text-[26px] font-bold text-ink tabular-nums">
-                  {batches.length}
+                  {dueFees.length}
                 </div>
+                {pendingFees.length > 0 && (
+                  <div className="mt-0.5 text-[11px] font-semibold text-plum tabular-nums">
+                    {pendingFees.length} to approve
+                  </div>
+                )}
               </button>
             </div>
 
@@ -602,7 +942,11 @@ export function OwnerApp({
             <div className="grid gap-3.5 sm:grid-cols-2">
               <button
                 type="button"
-                onClick={() => openMoreSubView('holidays')}
+                onClick={() => {
+                  setScheduleInitTab('holidays');
+                  setScheduleOpenAction('holiday');
+                  openMoreSubView('holidays');
+                }}
                 className="ndf-btn-primary min-h-[60px] w-full text-[16px]"
               >
                 <CalendarDays className="h-5 w-5" aria-hidden="true" />
@@ -610,12 +954,76 @@ export function OwnerApp({
               </button>
               <button
                 type="button"
-                onClick={() => openMoreSubView('holidays')}
+                onClick={() => {
+                  setScheduleInitTab('extra');
+                  setScheduleOpenAction('extra');
+                  openMoreSubView('holidays');
+                }}
                 className="ndf-btn-secondary min-h-[60px] w-full text-[16px]"
               >
                 <CalendarPlus className="h-5 w-5" aria-hidden="true" />
                 <span>Add extra class</span>
               </button>
+            </div>
+
+            {/* Today's classes preview (Stage 2 automatic schedule) */}
+            <div className="ndf-card p-5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[17px] font-semibold text-ink">Today&apos;s classes</h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScheduleInitTab('calendar');
+                    setScheduleOpenAction(null);
+                    openMoreSubView('holidays');
+                  }}
+                  className="text-[14px] font-semibold text-plum hover:underline"
+                >
+                  Open calendar
+                </button>
+              </div>
+              {todaySessions.length === 0 ? (
+                <p className="mt-3 text-[14px] text-muted">No classes scheduled today.</p>
+              ) : (
+                <ul className="mt-3 divide-y divide-line">
+                  {todaySessions.map((session) => (
+                    <li
+                      key={session.key}
+                      className="flex flex-wrap items-center justify-between gap-2 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[15px] font-semibold text-ink truncate">
+                          {session.batchName}
+                        </div>
+                        <div className="text-[13px] text-muted tabular-nums">
+                          {formatTime12h(session.start)}–{formatTime12h(session.end)}
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-2.5 py-0.5 text-[12px] font-semibold ${
+                          session.kind === 'holiday'
+                            ? 'bg-late-bg text-late-fg'
+                            : session.isHeld
+                              ? 'bg-paid-bg text-paid-fg'
+                              : session.kind === 'extra'
+                                ? 'bg-plum-soft text-plum'
+                                : 'bg-pending-bg text-pending-fg'
+                        }`}
+                      >
+                        {session.kind === 'holiday'
+                          ? 'Holiday'
+                          : session.kind === 'extra'
+                            ? session.isHeld
+                              ? 'Extra · Held'
+                              : 'Extra'
+                            : session.isHeld
+                              ? 'Held'
+                              : 'Upcoming'}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
 
             {/* Pending preview */}
@@ -729,7 +1137,17 @@ export function OwnerApp({
             <div>
               <h1 className="text-[24px] font-bold tracking-tight text-ink">Approvals</h1>
               <p className="mt-1 text-[14px] text-muted">
-                Registrations now. Payment requests arrive in Stage 3.
+                Registrations below.{' '}
+                <button
+                  type="button"
+                  onClick={() => openMoreSubView('fees')}
+                  className="font-semibold text-plum hover:underline"
+                >
+                  {pendingFees.length > 0
+                    ? `${pendingFees.length} payment ${pendingFees.length === 1 ? 'request' : 'requests'} waiting in Fees`
+                    : 'Manage payment requests in Fees'}
+                </button>
+                .
               </p>
             </div>
 
@@ -884,19 +1302,60 @@ export function OwnerApp({
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  if (approvedClients.length === 0) {
-                    showToast('Approve a client first before adding a student.', 'error');
-                    return;
-                  }
-                  setPickClientModalOpen(true);
-                }}
+                onClick={() => setPickClientModalOpen(true)}
                 className="ndf-btn-primary whitespace-nowrap"
               >
                 <Plus className="h-4 w-4" aria-hidden="true" />
                 <span>Add student</span>
               </button>
             </div>
+
+            {(unlinkedMatches.length > 0 || missingInviteKeys.length > 0) && (
+              <div className="ndf-card border-plum/30 bg-plum-soft/55 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <div className="text-[14px] font-bold text-ink">Sync updates available</div>
+                  <p className="mt-0.5 text-[13px] leading-relaxed text-muted">
+                    {unlinkedMatches.length > 0
+                      ? `${unlinkedMatches.length} invited ${unlinkedMatches.length === 1 ? 'student matches' : 'students match'} an existing account. `
+                      : ''}
+                    {missingInviteKeys.length > 0
+                      ? `${missingInviteKeys.length} older ${missingInviteKeys.length === 1 ? 'invite needs' : 'invites need'} phone sync enabled.`
+                      : ''}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2 shrink-0">
+                  {unlinkedMatches.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleLinkAllMatched()}
+                      disabled={syncRepairBusy}
+                      className="ndf-btn-primary min-h-[40px] px-3.5 text-[13px] whitespace-nowrap"
+                    >
+                      <Link2 className="h-4 w-4" aria-hidden="true" />
+                      <span>
+                        {syncRepairBusy
+                          ? 'Syncing...'
+                          : `Link matched (${unlinkedMatches.length})`}
+                      </span>
+                    </button>
+                  )}
+                  {missingInviteKeys.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRepairInviteDocs()}
+                      disabled={syncRepairBusy}
+                      className="ndf-btn-secondary min-h-[40px] px-3.5 text-[13px] whitespace-nowrap"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${syncRepairBusy ? 'animate-spin' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span>Enable phone sync</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className="relative">
               <Search
@@ -920,58 +1379,133 @@ export function OwnerApp({
               <div className="grid gap-4 md:grid-cols-2">
                 {filteredStudents.map((student) => {
                   const account = userMap.get(student.userId);
+                  const isStandalone = Boolean(student.standalone);
+                  const displayContactName = isStandalone
+                    ? student.contactName || 'Invited contact'
+                    : account?.name || 'Account';
+                  const displayPhone = isStandalone
+                    ? student.contactPhone
+                    : account?.phone;
+                  const displayCC = isStandalone
+                    ? student.contactCountryCode
+                    : account?.countryCode;
                   const age = calculateAge(student.birthday);
+                  const studentBatchNames = student.batchIds.map(
+                    (id) => batchMap.get(id)?.name || id,
+                  );
+                  const inviteUrl =
+                    isStandalone && student.contactPhone
+                      ? buildWhatsAppUrl(
+                          student.contactPhone,
+                          student.contactCountryCode,
+                          buildStudentInviteMessage({
+                            contactName: student.contactName || '',
+                            studentName: student.name,
+                            batchNames: studentBatchNames,
+                          }),
+                        )
+                      : null;
+
                   return (
                     <div key={student.id} className="ndf-card flex flex-col justify-between p-5">
                       <div>
                         <div className="flex items-start justify-between gap-3">
-                          <div>
-                            <h2 className="text-[17px] font-bold text-ink">{student.name}</h2>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h2 className="text-[17px] font-bold text-ink">{student.name}</h2>
+                              {isStandalone && (
+                                <span className="rounded-full bg-pending-bg px-2.5 py-0.5 text-[11px] font-semibold text-pending-fg">
+                                  Invited
+                                </span>
+                              )}
+                            </div>
                             <p className="mt-0.5 text-[13px] text-muted">
                               {relationLabel(student.relation)}
                               <span aria-hidden="true"> · </span>
                               <span className="tabular-nums">
-                                {age !== null ? `${age} yrs` : formatBirthdayDisplay(student.birthday)}
+                                {student.birthday
+                                  ? age !== null
+                                    ? `${age} yrs`
+                                    : formatBirthdayDisplay(student.birthday)
+                                  : 'Birthday not added'}
                               </span>
                             </p>
                           </div>
-                          <span className="text-[12px] font-semibold text-muted">
-                            {account?.name || 'Account'}
+                          <span className="text-right text-[12px] font-semibold text-muted shrink-0">
+                            {displayContactName}
                           </span>
                         </div>
 
-                        {account && (
+                        {displayPhone && (
                           <p className="mt-1 text-[13px] text-muted tabular-nums">
-                            {formatPhoneDisplay(account.phone, account.countryCode)}
+                            {formatPhoneDisplay(displayPhone, displayCC)}
                           </p>
+                        )}
+                        {isStandalone && student.contactEmail && (
+                          <p className="text-[13px] text-muted truncate">{student.contactEmail}</p>
                         )}
 
                         <div className="mt-3 border-t border-line pt-3 text-[14px] text-ink">
-                          {student.batchIds.map((id) => batchMap.get(id)?.name || id).join(' · ')}
+                          {studentBatchNames.join(' · ')}
                         </div>
                       </div>
 
-                      <div className="mt-5 flex gap-2 border-t border-line pt-4">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingStudent(student);
-                            setStudentModalOpen(true);
-                          }}
-                          className="ndf-btn-secondary flex-1 min-h-[44px] text-[14px]"
-                        >
-                          <Pencil className="h-4 w-4" aria-hidden="true" />
-                          <span>Edit</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setRemovingStudent(student)}
-                          className="ndf-btn-ghost min-h-[44px] px-3.5 text-[14px] text-late-fg hover:bg-late-bg hover:border-late-fg/20"
-                          aria-label={`Remove ${student.name}`}
-                        >
-                          <Trash2 className="h-4 w-4" aria-hidden="true" />
-                          <span>Remove</span>
-                        </button>
+                      <div className="mt-5 space-y-2.5 border-t border-line pt-4">
+                        {isStandalone && unlinkedMatchMap.get(student.id) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleLinkStudent(student, unlinkedMatchMap.get(student.id)!)
+                            }
+                            disabled={linkingStudentId === student.id || syncRepairBusy}
+                            className="ndf-btn-primary w-full min-h-[42px] text-[13px]"
+                          >
+                            <Link2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                            <span>
+                              {linkingStudentId === student.id
+                                ? 'Linking...'
+                                : `Link to ${unlinkedMatchMap.get(student.id)!.name}`}
+                            </span>
+                          </button>
+                        )}
+                        {inviteUrl && (
+                          <a
+                            href={inviteUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-[12px] bg-paid-bg px-4 text-[13px] font-semibold text-paid-fg transition hover:opacity-90"
+                          >
+                            <MessageCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                            <span>WhatsApp invite</span>
+                          </a>
+                        )}
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isStandalone) {
+                                setEditingStandaloneStudent(student);
+                                setStandaloneModalOpen(true);
+                              } else {
+                                setEditingStudent(student);
+                                setStudentModalOpen(true);
+                              }
+                            }}
+                            className="ndf-btn-secondary flex-1 min-h-[44px] text-[14px]"
+                          >
+                            <Pencil className="h-4 w-4" aria-hidden="true" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRemovingStudent(student)}
+                            className="ndf-btn-ghost min-h-[44px] px-3.5 text-[14px] text-late-fg hover:bg-late-bg hover:border-late-fg/20"
+                            aria-label={`Remove ${student.name}`}
+                          >
+                            <Trash2 className="h-4 w-4" aria-hidden="true" />
+                            <span>Remove</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -994,19 +1528,25 @@ export function OwnerApp({
                   {
                     id: 'batches',
                     label: 'Batches',
-                    sub: `${batches.length} loaded · editing in Stage 2`,
+                    sub: `${batches.length} loaded · edit fees & timetables`,
                     icon: Layers,
                   },
                   {
                     id: 'holidays',
                     label: 'Holidays and extra classes',
-                    sub: 'Coming in Stage 2',
+                    sub: `${holidays.length} holidays · ${extraClasses.length} extra · calendar`,
                     icon: CalendarDays,
+                  },
+                  {
+                    id: 'notifications',
+                    label: 'Event notifications',
+                    sub: `${announcements.length} messages · customize & schedule`,
+                    icon: Bell,
                   },
                   {
                     id: 'fees',
                     label: 'Fees',
-                    sub: 'Coming in Stages 3 & 4',
+                    sub: `${dueFees.length} due · ${pendingFees.length} to approve · reminders`,
                     icon: Wallet,
                   },
                   {
@@ -1064,18 +1604,42 @@ export function OwnerApp({
                 <div>
                   <h1 className="text-[24px] font-bold tracking-tight text-ink">Batches</h1>
                   <p className="text-[13px] text-muted">
-                    Read-only in Stage 1 · Timetable editor arrives in Stage 2
+                    Edit fees, status, and weekly timetables without changing past months
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => void handleLoadStartingBatches()}
-                disabled={loadingBatches || seeding}
-                className="ndf-btn-primary whitespace-nowrap"
-              >
-                {loadingBatches ? 'Loading...' : 'Load starting batches'}
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingBatch(null);
+                    setBatchModalMode('create');
+                    setBatchModalOpen(true);
+                  }}
+                  className="ndf-btn-primary whitespace-nowrap"
+                >
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  <span>Add batch</span>
+                </button>
+                {batchesAfterTestDate && (
+                  <button
+                    type="button"
+                    onClick={() => void handleBackdateToDec1()}
+                    disabled={backdatingBatches || loadingBatches || seeding}
+                    className="ndf-btn-secondary whitespace-nowrap text-[13px]"
+                  >
+                    {backdatingBatches ? 'Updating...' : `Start from ${DEFAULT_TEST_LAUNCH_DATE}`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleLoadStartingBatches()}
+                  disabled={loadingBatches || seeding || backdatingBatches}
+                  className="ndf-btn-ghost whitespace-nowrap text-[13px]"
+                >
+                  {loadingBatches ? 'Loading...' : 'Load starting batches'}
+                </button>
+              </div>
             </div>
 
             {batchLoadError && (
@@ -1101,65 +1665,104 @@ export function OwnerApp({
               <div className="ndf-card p-6">
                 <p className="text-[15px] text-muted">
                   No batches loaded yet. Tap <strong>Load starting batches</strong> above to add all
-                  10 batches from the Backend Schema without creating duplicates.
+                  10 batches from the Backend Schema (starting {DEFAULT_TEST_LAUNCH_DATE}) without
+                  creating duplicates.
                 </p>
               </div>
             ) : (
               <div className="grid gap-3.5 md:grid-cols-2">
-                {batches.map((b) => (
-                  <div key={b.id} className="ndf-card p-4">
-                    <div className="flex items-start justify-between gap-2">
+                {batches.map((b) => {
+                  const current = getCurrentSchedule(b);
+                  return (
+                    <div key={b.id} className="ndf-card flex flex-col justify-between p-4">
                       <div>
-                        <div className="text-[16px] font-bold text-ink">{b.name}</div>
-                        <div className="mt-1 text-[13px] text-muted">
-                          {formatBatchSchedule(b)}
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[16px] font-bold text-ink">{b.name}</span>
+                              {!b.active && (
+                                <span className="rounded-full bg-late-bg px-2.5 py-0.5 text-[11px] font-semibold text-late-fg">
+                                  Inactive
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-1 text-[13px] text-muted">
+                              {formatBatchSchedule(b)}
+                            </div>
+                            <div className="mt-1 text-[12px] text-muted tabular-nums">
+                              From {current?.from || '—'}
+                              {b.schedules.length > 1
+                                ? ` · ${b.schedules.length} schedule versions`
+                                : ''}
+                            </div>
+                          </div>
+                          <span className="text-[14px] font-semibold text-plum tabular-nums shrink-0">
+                            {formatRupees(b.fee)}/mo
+                          </span>
                         </div>
                       </div>
-                      <span className="text-[14px] font-semibold text-plum tabular-nums shrink-0">
-                        {formatRupees(b.fee)}/mo
-                      </span>
+
+                      <div className="mt-3.5 flex justify-end border-t border-line pt-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingBatch(b);
+                            setBatchModalMode('edit');
+                            setBatchModalOpen(true);
+                          }}
+                          className="ndf-btn-secondary min-h-[40px] px-4 text-[13px]"
+                        >
+                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Edit batch</span>
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
         )}
 
         {tab === 'more' && moreView === 'holidays' && (
-          <div className="space-y-4">
-            <button
-              type="button"
-              onClick={() => setMoreView('menu')}
-              className="inline-flex min-h-[44px] items-center gap-1.5 text-[14px] font-semibold text-plum lg:hidden"
-            >
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-              <span>Back to More</span>
-            </button>
-            <ComingSoonView
-              title="Holidays and extra classes"
-              stageLabel="Stage 2"
-              description="Mark holidays for all or selected batches and add extra classes with automatic calendar updates in Stage 2."
+          <OwnerScheduleManager
+            batches={batches}
+            holidays={holidays}
+            extraClasses={extraClasses}
+            initialTab={scheduleInitTab}
+            initialOpenAction={scheduleOpenAction}
+            onConsumeOpenAction={() => setScheduleOpenAction(null)}
+            onBack={() => setMoreView('menu')}
+            onRefreshData={onRefreshData}
+            showToast={showToast}
+          />
+        )}
+
+        {tab === 'more' && moreView === 'notifications' && (
+          <div className="space-y-5">
+            <PushSettingsCard uid={user.uid} role="owner" showToast={showToast} />
+            <OwnerNotificationsManager
+              batches={batches}
+              announcements={announcements}
+              onBack={() => setMoreView('menu')}
+              onRefreshData={onRefreshData}
+              showToast={showToast}
             />
           </div>
         )}
 
         {tab === 'more' && moreView === 'fees' && (
-          <div className="space-y-4">
-            <button
-              type="button"
-              onClick={() => setMoreView('menu')}
-              className="inline-flex min-h-[44px] items-center gap-1.5 text-[14px] font-semibold text-plum lg:hidden"
-            >
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-              <span>Back to More</span>
-            </button>
-            <ComingSoonView
-              title="Fees"
-              stageLabel="Stages 3 & 4"
-              description="Generate monthly fees, approve or reject payment requests, and apply or waive late fees starting in Stage 3."
-            />
-          </div>
+          <OwnerFeesManager
+            fees={fees}
+            notifications={notifications}
+            approvedClients={approvedClients}
+            allUsers={allUsers}
+            students={allStudents}
+            batches={batches}
+            onBack={() => setMoreView('menu')}
+            onRefreshData={onRefreshData}
+            showToast={showToast}
+          />
         )}
 
         {tab === 'more' && moreView === 'rules' && (
@@ -1282,7 +1885,7 @@ export function OwnerApp({
         </div>
       </nav>
 
-      {/* Pick client account before Owner adds a student */}
+      {/* Add student options: new separate student OR link to existing approved client */}
       {pickClientModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-0 sm:items-center sm:p-4"
@@ -1291,11 +1894,11 @@ export function OwnerApp({
           onClick={() => setPickClientModalOpen(false)}
         >
           <div
-            className="flex max-h-[80dvh] w-full max-w-md flex-col rounded-t-[24px] bg-surface sm:rounded-[20px]"
+            className="flex max-h-[85dvh] w-full max-w-md flex-col rounded-t-[24px] bg-surface sm:rounded-[20px]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-line px-6 py-4">
-              <h2 className="text-[19px] font-bold text-ink">Choose client account</h2>
+              <h2 className="text-[19px] font-bold text-ink">Add student</h2>
               <button
                 type="button"
                 onClick={() => setPickClientModalOpen(false)}
@@ -1305,25 +1908,64 @@ export function OwnerApp({
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto divide-y divide-line px-2 py-2">
-              {approvedClients.map((client) => (
-                <button
-                  key={client.uid}
-                  type="button"
-                  onClick={() => {
-                    setAddStudentOwnerPick(client.uid);
-                    setEditingStudent(null);
-                    setPickClientModalOpen(false);
-                    setStudentModalOpen(true);
-                  }}
-                  className="flex min-h-[56px] w-full flex-col items-start justify-center rounded-[12px] px-4 text-left hover:bg-plum-soft/60"
-                >
-                  <span className="text-[15px] font-semibold text-ink">{client.name}</span>
-                  <span className="text-[13px] text-muted tabular-nums">
-                    {formatPhoneDisplay(client.phone, client.countryCode)}
-                  </span>
-                </button>
-              ))}
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-5">
+              {/* Option 1: New separate student + WhatsApp invite */}
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingStandaloneStudent(null);
+                  setPickClientModalOpen(false);
+                  setStandaloneModalOpen(true);
+                }}
+                className="flex w-full items-start gap-3.5 rounded-[16px] border border-plum/30 bg-plum-soft/55 p-4 text-left transition hover:border-plum"
+              >
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-plum text-white">
+                  <UserPlus className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[15px] font-bold text-ink">
+                    New separate student
+                  </div>
+                  <p className="mt-0.5 text-[13px] leading-relaxed text-muted">
+                    Add completely new contact &amp; student details and send a WhatsApp invitation to
+                    join the app.
+                  </p>
+                </div>
+              </button>
+
+              {/* Option 2: Existing approved client account */}
+              <div className="space-y-2.5">
+                <div className="px-1 text-[13px] font-semibold text-muted">
+                  Or add to an existing client account
+                </div>
+                {approvedClients.length === 0 ? (
+                  <p className="rounded-[12px] bg-canvas px-4 py-3 text-[13px] text-muted">
+                    No approved client accounts yet. You can add a new separate student above.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-line rounded-[16px] border border-line bg-surface">
+                    {approvedClients.map((client) => (
+                      <button
+                        key={client.uid}
+                        type="button"
+                        onClick={() => {
+                          setAddStudentOwnerPick(client.uid);
+                          setEditingStudent(null);
+                          setPickClientModalOpen(false);
+                          setStudentModalOpen(true);
+                        }}
+                        className="flex min-h-[56px] w-full flex-col items-start justify-center px-4 py-2 text-left first:rounded-t-[16px] last:rounded-b-[16px] hover:bg-plum-soft/50"
+                      >
+                        <span className="text-[15px] font-semibold text-ink">{client.name}</span>
+                        <span className="text-[13px] text-muted tabular-nums">
+                          {formatPhoneDisplay(client.phone, client.countryCode)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -1398,6 +2040,18 @@ export function OwnerApp({
         }}
       />
 
+      <StandaloneStudentModal
+        open={standaloneModalOpen}
+        batches={batches}
+        initial={editingStandaloneStudent}
+        busy={studentBusy}
+        onSave={handleSaveStandaloneStudent}
+        onClose={() => {
+          setStandaloneModalOpen(false);
+          setEditingStandaloneStudent(null);
+        }}
+      />
+
       <ConfirmDialog
         open={Boolean(removingStudent)}
         title="Remove student?"
@@ -1412,6 +2066,20 @@ export function OwnerApp({
         busy={studentBusy}
         onConfirm={() => void handleConfirmRemove()}
         onCancel={() => setRemovingStudent(null)}
+      />
+
+      <BatchEditModal
+        open={batchModalOpen}
+        mode={batchModalMode}
+        batch={editingBatch}
+        existingBatchIds={batches.map((b) => b.id)}
+        busy={batchBusy}
+        onSave={handleSaveBatch}
+        onCreate={handleCreateBatch}
+        onClose={() => {
+          setBatchModalOpen(false);
+          setEditingBatch(null);
+        }}
       />
     </div>
   );

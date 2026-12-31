@@ -50,6 +50,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   reminderMinutes: 30,
 };
 
+export const DEFAULT_TEST_LAUNCH_DATE = '2026-12-01';
+
+export const CLASS_NAME_OPTIONS = ['Yoga', 'Zumba', 'Dance'] as const;
+
 export const DEFAULT_TERMS_TEXT = `Welcome to Neha Dance and Fitness (NDF).
 
 Please note: This is placeholder Terms and Conditions text for Stage 1 testing. The studio owner can replace it at any time from More > Rules and Terms.

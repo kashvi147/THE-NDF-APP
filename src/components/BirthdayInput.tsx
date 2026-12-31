@@ -85,6 +85,7 @@ interface BirthdayInputProps {
   onChange: (isoDate: string) => void;
   error?: string | null;
   idPrefix?: string;
+  optional?: boolean;
 }
 
 export function BirthdayInput({
@@ -92,6 +93,7 @@ export function BirthdayInput({
   onChange,
   error,
   idPrefix = 'bday',
+  optional = false,
 }: BirthdayInputProps) {
   const currentYear = Number(getTodayIST().split('-')[0]);
   const minYear = 1920;
@@ -198,7 +200,10 @@ export function BirthdayInput({
   return (
     <div>
       <div className="mb-1.5 flex items-center justify-between gap-2">
-        <span className="text-[14px] font-semibold text-ink">Student birthday</span>
+        <span className="text-[14px] font-semibold text-ink">
+          Student birthday
+          {optional && <span className="font-normal text-muted"> (optional)</span>}
+        </span>
         <button
           type="button"
           onClick={() => setShowScrollPicker((prev) => !prev)}
