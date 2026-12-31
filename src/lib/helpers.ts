@@ -1,0 +1,154 @@
+import type {Timestamp} from 'firebase/firestore';
+import type {BatchRecord, BatchSlot, Relation} from '../types';
+import {COUNTRY_CODES, RELATION_OPTIONS, WEEKDAY_SHORT} from './constants';
+
+export function getTodayIST(): string {
+  const formatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  return formatter.format(new Date());
+}
+
+export function calculateAge(birthday: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(birthday)) return null;
+  const [by, bm, bd] = birthday.split('-').map(Number);
+  if (!by || !bm || !bd) return null;
+
+  const today = getTodayIST();
+  const [ty, tm, td] = today.split('-').map(Number);
+
+  const birthDate = new Date(Date.UTC(by, bm - 1, bd));
+  if (
+    birthDate.getUTCFullYear() !== by ||
+    birthDate.getUTCMonth() !== bm - 1 ||
+    birthDate.getUTCDate() !== bd
+  ) {
+    return null;
+  }
+
+  let age = ty - by;
+  if (tm < bm || (tm === bm && td < bd)) {
+    age -= 1;
+  }
+  if (age < 0 || age > 120) return null;
+  return age;
+}
+
+export function namesMatch(a: string, b: string): boolean {
+  const clean = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
+  const ca = clean(a);
+  const cb = clean(b);
+  return ca.length > 0 && ca === cb;
+}
+
+export function sanitizePhoneDigits(input: string, countryCode: string): string {
+  let digits = input.replace(/\D/g, '');
+  const codeDigits = countryCode.replace(/\D/g, '');
+  if (codeDigits && digits.startsWith(codeDigits) && digits.length > (countryCode === '+91' ? 10 : 11)) {
+    digits = digits.slice(codeDigits.length);
+  }
+  return digits.slice(0, 15);
+}
+
+export function validatePhone(digits: string, countryCode: string): string | null {
+  const clean = digits.replace(/\D/g, '');
+  const option = COUNTRY_CODES.find((c) => c.code === countryCode);
+  if (!clean) return 'Please enter your phone number.';
+  if (option?.exactLength) {
+    if (clean.length !== option.exactLength) {
+      return `Please enter a ${option.exactLength}-digit mobile number.`;
+    }
+    return null;
+  }
+  if (clean.length < 6 || clean.length > 15) {
+    return 'Please enter a valid phone number (6–15 digits).';
+  }
+  return null;
+}
+
+export function formatPhoneDisplay(phone: string, countryCode?: string): string {
+  const cc = countryCode || '+91';
+  if (cc === '+91' && phone.length === 10) {
+    return `${cc} ${phone.slice(0, 5)} ${phone.slice(5)}`;
+  }
+  return `${cc} ${phone}`;
+}
+
+export function formatRupees(amount: number): string {
+  return `Rs ${amount.toLocaleString('en-IN')}`;
+}
+
+export function formatTime12h(hhmm: string): string {
+  const [hStr, mStr] = hhmm.split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (Number.isNaN(h) || Number.isNaN(m)) return hhmm;
+  const period = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${String(m).padStart(2, '0')} ${period}`;
+}
+
+export function formatBatchSchedule(batch: BatchRecord): string {
+  const activeSchedule = batch.schedules.find((s) => s.to === null) ?? batch.schedules[batch.schedules.length - 1];
+  if (!activeSchedule || activeSchedule.slots.length === 0) return 'Schedule to be announced';
+
+  const grouped = new Map<string, number[]>();
+  activeSchedule.slots.forEach((slot: BatchSlot) => {
+    const key = `${slot.start}-${slot.end}`;
+    const existing = grouped.get(key) ?? [];
+    if (!existing.includes(slot.weekday)) existing.push(slot.weekday);
+    grouped.set(key, existing);
+  });
+
+  const parts: string[] = [];
+  grouped.forEach((days, timeKey) => {
+    days.sort((a, b) => a - b);
+    const [start, end] = timeKey.split('-');
+    let dayText = '';
+    if (days.length === 5 && days[0] === 1 && days[4] === 5) {
+      dayText = 'Mon–Fri';
+    } else if (days.length === 7) {
+      dayText = 'Every day';
+    } else {
+      dayText = days.map((d) => WEEKDAY_SHORT[d] || '').join(', ');
+    }
+    parts.push(`${dayText}, ${formatTime12h(start)}–${formatTime12h(end)}`);
+  });
+
+  return parts.join(' · ');
+}
+
+export function formatTimestampIST(ts: Timestamp | null | undefined): string {
+  if (!ts || typeof ts.toDate !== 'function') return 'Just now';
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(ts.toDate());
+}
+
+export function firstName(fullName: string): string {
+  const trimmed = fullName.trim();
+  if (!trimmed) return 'there';
+  return trimmed.split(/\s+/)[0];
+}
+
+export function relationLabel(relation: Relation): string {
+  return RELATION_OPTIONS.find((r) => r.value === relation)?.label ?? relation;
+}
+
+export function formatBirthdayDisplay(birthday: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(birthday)) return birthday;
+  const [y, m, d] = birthday.split('-').map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d));
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'UTC',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(date);
+}

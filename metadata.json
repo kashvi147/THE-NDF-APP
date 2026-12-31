@@ -1,0 +1,6 @@
+{
+  "name": "Neha Dance and Fitness",
+  "description": "Class timetable, calendar, fees, reminders, and registration for Neha Dance and Fitness (NDF).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,361 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function emailVerified() {
+      return signedIn() && request.auth.token.email_verified == true;
+    }
+
+    function mine(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function hasUserDoc() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function me() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isOwner() {
+      return signedIn() && hasUserDoc() && me().role == 'owner';
+    }
+
+    function isApproved() {
+      return signedIn() && hasUserDoc() && me().status == 'approved';
+    }
+
+    function isRejected() {
+      return signedIn() && hasUserDoc() && me().status == 'rejected';
+    }
+
+    function changedOnly(keys) {
+      return incoming().diff(existing()).affectedKeys().hasOnly(keys);
+    }
+
+    function isValidDateString(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidTimeString(val) {
+      return val is string && val.size() == 5 && val.matches('^[0-2][0-9]:[0-5][0-9]$');
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll([
+          'name', 'phone', 'email', 'role', 'status',
+          'guardianConsent', 'termsVersion', 'termsAcceptedAt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'countryCode', 'phone', 'email', 'role', 'status',
+          'guardianConsent', 'termsVersion', 'termsAcceptedAt',
+          'rulesVersionAccepted', 'welcomeShown', 'approvedGreetingShown',
+          'rejectionReason', 'createdAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && (!('countryCode' in data) || (data.countryCode is string && data.countryCode.matches('^\\+[0-9]{1,4}$')))
+        && data.phone is string && data.phone.matches('^[0-9]{6,15}$')
+        && (!('countryCode' in data) || data.countryCode != '+91' || data.phone.size() == 10)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.role in ['client', 'owner']
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.guardianConsent is bool
+        && data.termsVersion is int && data.termsVersion >= 1 && data.termsVersion <= 10000
+        && data.termsAcceptedAt is timestamp
+        && data.createdAt is timestamp
+        && (!('rulesVersionAccepted' in data) || data.rulesVersionAccepted == null || (data.rulesVersionAccepted is int && data.rulesVersionAccepted >= 0 && data.rulesVersionAccepted <= 10000))
+        && (!('welcomeShown' in data) || data.welcomeShown is bool)
+        && (!('approvedGreetingShown' in data) || data.approvedGreetingShown is bool)
+        && (!('rejectionReason' in data) || data.rejectionReason == null || (data.rejectionReason is string && data.rejectionReason.size() <= 300));
+    }
+
+    function isValidDevice(data) {
+      return data.keys().hasAll(['fcmToken', 'platform', 'updatedAt'])
+        && data.keys().hasOnly(['fcmToken', 'platform', 'updatedAt'])
+        && data.fcmToken is string && data.fcmToken.size() >= 1 && data.fcmToken.size() <= 512
+        && data.platform in ['android', 'ios', 'web']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['userId', 'name', 'relation', 'birthday', 'batchIds', 'active', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'name', 'relation', 'birthday', 'batchIds', 'active', 'createdAt'])
+        && isValidId(data.userId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.relation in ['me', 'mother', 'father', 'uncle', 'aunt', 'other']
+        && isValidDateString(data.birthday)
+        && data.batchIds is list && data.batchIds.size() >= 1 && data.batchIds.size() <= 10
+        && data.batchIds[0] is string && data.batchIds[0].size() >= 1 && data.batchIds[0].size() <= 64
+        && data.active is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBatch(data) {
+      return data.keys().hasAll(['name', 'className', 'group', 'fee', 'schedules', 'active'])
+        && data.keys().hasOnly(['name', 'className', 'group', 'fee', 'schedules', 'active'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.className is string && data.className.size() >= 1 && data.className.size() <= 40
+        && data.group in ['adult', 'kids']
+        && data.fee is int && data.fee >= 0 && data.fee <= 100000
+        && data.schedules is list && data.schedules.size() >= 1 && data.schedules.size() <= 50
+        && data.schedules[0] is map
+        && data.active is bool;
+    }
+
+    function isValidHoliday(data) {
+      return data.keys().hasAll(['date', 'allBatches', 'batchIds', 'createdAt'])
+        && data.keys().hasOnly(['date', 'allBatches', 'batchIds', 'note', 'createdAt'])
+        && isValidDateString(data.date)
+        && data.allBatches is bool
+        && data.batchIds is list && data.batchIds.size() <= 50
+        && (data.batchIds.size() == 0 || data.batchIds[0] is string)
+        && (!('note' in data) || (data.note is string && data.note.size() <= 200))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidExtraClass(data) {
+      return data.keys().hasAll(['batchId', 'date', 'start', 'end', 'createdAt'])
+        && data.keys().hasOnly(['batchId', 'date', 'start', 'end', 'note', 'createdAt'])
+        && isValidId(data.batchId)
+        && isValidDateString(data.date)
+        && isValidTimeString(data.start)
+        && isValidTimeString(data.end)
+        && (!('note' in data) || (data.note is string && data.note.size() <= 200))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFee(data) {
+      return data.keys().hasAll(['userId', 'month', 'items', 'baseAmount', 'dueDate', 'status', 'lateFeeOn', 'lateFeeAmount'])
+        && data.keys().hasOnly(['userId', 'month', 'items', 'baseAmount', 'dueDate', 'status', 'method', 'paidTappedAt', 'approvedAt', 'rejectedAt', 'lateFeeOn', 'lateFeeAmount'])
+        && isValidId(data.userId)
+        && data.month is string && data.month.size() == 7 && data.month.matches('^[0-9]{4}-[0-1][0-9]$')
+        && data.items is list && data.items.size() <= 50
+        && (data.items.size() == 0 || data.items[0] is map)
+        && data.baseAmount is int && data.baseAmount >= 0 && data.baseAmount <= 500000
+        && isValidDateString(data.dueDate)
+        && data.status in ['due', 'pending', 'paid']
+        && (!('method' in data) || data.method == null || data.method in ['online', 'cash'])
+        && (!('paidTappedAt' in data) || data.paidTappedAt == null || data.paidTappedAt is timestamp)
+        && (!('approvedAt' in data) || data.approvedAt == null || data.approvedAt is timestamp)
+        && (!('rejectedAt' in data) || data.rejectedAt == null || data.rejectedAt is timestamp)
+        && data.lateFeeOn is bool
+        && data.lateFeeAmount is int && data.lateFeeAmount >= 0 && data.lateFeeAmount <= 400;
+    }
+
+    function isValidContent(data) {
+      return data.keys().hasAll(['text', 'version', 'updatedAt'])
+        && data.keys().hasOnly(['text', 'version', 'updatedAt'])
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 20000
+        && data.version is int && data.version >= 1 && data.version <= 10000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['lateFeePerDay', 'lateStartDay', 'lateEndDay', 'reminderMinutes'])
+        && data.keys().hasOnly(['lateFeePerDay', 'lateStartDay', 'lateEndDay', 'reminderMinutes'])
+        && data.lateFeePerDay is int && data.lateFeePerDay >= 0 && data.lateFeePerDay <= 10000
+        && data.lateStartDay is int && data.lateStartDay >= 1 && data.lateStartDay <= 31
+        && data.lateEndDay is int && data.lateEndDay >= 1 && data.lateEndDay <= 31
+        && data.reminderMinutes is int && data.reminderMinutes >= 1 && data.reminderMinutes <= 240;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['userId', 'type', 'message', 'read', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'type', 'message', 'read', 'createdAt'])
+        && isValidId(data.userId)
+        && data.type in ['class', 'holiday', 'extra', 'fee', 'late', 'approval', 'rules']
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (mine(uid) || isOwner());
+      allow list: if isOwner();
+      allow create: if isValidId(uid)
+        && emailVerified()
+        && mine(uid)
+        && isValidUser(incoming())
+        && incoming().role == 'client'
+        && incoming().status == 'pending'
+        && incoming().guardianConsent == true
+        && incoming().email == request.auth.token.email
+        && incoming().termsAcceptedAt == request.time
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(uid)
+        && emailVerified()
+        && isValidUser(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().email == existing().email
+        && (
+          isOwner()
+          || (mine(uid)
+              && incoming().role == existing().role
+              && incoming().status == existing().status
+              && incoming().guardianConsent == existing().guardianConsent
+              && changedOnly(['name', 'countryCode', 'phone', 'termsVersion', 'termsAcceptedAt', 'rulesVersionAccepted', 'welcomeShown', 'approvedGreetingShown'])
+              && (incoming().termsAcceptedAt == existing().termsAcceptedAt || incoming().termsAcceptedAt == request.time))
+          || (mine(uid)
+              && existing().status == 'rejected'
+              && incoming().status == 'pending'
+              && incoming().role == existing().role
+              && incoming().guardianConsent == true
+              && incoming().termsAcceptedAt == request.time
+              && changedOnly(['name', 'countryCode', 'phone', 'termsVersion', 'termsAcceptedAt', 'guardianConsent', 'status', 'rejectionReason']))
+        );
+      allow delete: if false;
+
+      match /devices/{deviceId} {
+        allow get: if isValidId(uid) && isValidId(deviceId) && mine(uid);
+        allow list: if isValidId(uid) && mine(uid);
+        allow create, update: if isValidId(uid) && isValidId(deviceId) && emailVerified() && mine(uid)
+          && isValidDevice(incoming())
+          && incoming().updatedAt == request.time;
+        allow delete: if isValidId(uid) && isValidId(deviceId) && mine(uid);
+      }
+    }
+
+    match /students/{studentId} {
+      allow get: if isValidId(studentId) && signedIn() && (existing().userId == request.auth.uid || isOwner());
+      allow list: if signedIn() && (resource.data.userId == request.auth.uid || isOwner());
+      allow create: if isValidId(studentId)
+        && emailVerified()
+        && isValidStudent(incoming())
+        && incoming().createdAt == request.time
+        && (
+          isOwner()
+          || (mine(incoming().userId)
+              && incoming().active == true
+              && (
+                (!hasUserDoc() && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)))
+                || isApproved()
+                || isRejected()
+              ))
+        );
+      allow update: if isValidId(studentId)
+        && emailVerified()
+        && isValidStudent(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isOwner()
+          || (mine(existing().userId)
+              && (isApproved() || isRejected())
+              && changedOnly(['name', 'relation', 'birthday', 'batchIds', 'active']))
+        );
+      allow delete: if false;
+    }
+
+    match /batches/{batchId} {
+      allow get: if isValidId(batchId) && signedIn();
+      allow list: if signedIn();
+      allow create, update: if isValidId(batchId) && emailVerified() && isOwner() && isValidBatch(incoming());
+      allow delete: if isValidId(batchId) && emailVerified() && isOwner();
+    }
+
+    match /holidays/{holidayId} {
+      allow get: if isValidId(holidayId) && (isOwner() || isApproved());
+      allow list: if isOwner() || isApproved();
+      allow create: if isValidId(holidayId) && emailVerified() && isOwner()
+        && isValidHoliday(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(holidayId) && emailVerified() && isOwner()
+        && isValidHoliday(incoming())
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(holidayId) && emailVerified() && isOwner();
+    }
+
+    match /extraClasses/{extraId} {
+      allow get: if isValidId(extraId) && (isOwner() || isApproved());
+      allow list: if isOwner() || isApproved();
+      allow create: if isValidId(extraId) && emailVerified() && isOwner()
+        && isValidExtraClass(incoming())
+        && exists(/databases/$(database)/documents/batches/$(incoming().batchId))
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(extraId) && emailVerified() && isOwner()
+        && isValidExtraClass(incoming())
+        && exists(/databases/$(database)/documents/batches/$(incoming().batchId))
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(extraId) && emailVerified() && isOwner();
+    }
+
+    match /fees/{feeId} {
+      allow get: if isValidId(feeId) && signedIn() && (existing().userId == request.auth.uid || isOwner());
+      allow list: if signedIn() && (resource.data.userId == request.auth.uid || isOwner());
+      allow create: if isValidId(feeId) && emailVerified() && isOwner() && isValidFee(incoming());
+      allow delete: if isValidId(feeId) && emailVerified() && isOwner();
+      allow update: if isValidId(feeId)
+        && emailVerified()
+        && isValidFee(incoming())
+        && incoming().userId == existing().userId
+        && (
+          isOwner()
+          || (mine(existing().userId)
+              && existing().status == 'due'
+              && incoming().status == 'pending'
+              && incoming().method in ['online', 'cash']
+              && incoming().paidTappedAt == request.time
+              && changedOnly(['status', 'method', 'paidTappedAt']))
+        );
+    }
+
+    match /content/{contentId} {
+      allow get: if isValidId(contentId) && signedIn();
+      allow list: if signedIn();
+      allow create, update: if isValidId(contentId)
+        && emailVerified()
+        && isOwner()
+        && isValidContent(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && signedIn();
+      allow list: if signedIn();
+      allow create, update: if isValidId(settingId)
+        && emailVerified()
+        && isOwner()
+        && isValidSettings(incoming());
+      allow delete: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && signedIn() && (existing().userId == request.auth.uid || isOwner());
+      allow list: if signedIn() && (resource.data.userId == request.auth.uid || isOwner());
+      allow create: if isValidId(notificationId)
+        && emailVerified()
+        && isOwner()
+        && isValidNotification(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(notificationId)
+        && emailVerified()
+        && isValidNotification(incoming())
+        && mine(existing().userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && changedOnly(['read']);
+      allow delete: if false;
+    }
+  }
+}

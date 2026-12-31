@@ -1,0 +1,420 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Account holder (client or owner) signed in via Google authentication.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Full name of the account holder."
+        },
+        "countryCode": {
+          "type": "string",
+          "pattern": "^\\+[0-9]{1,4}$",
+          "description": "Dialing country code such as +91."
+        },
+        "phone": {
+          "type": "string",
+          "pattern": "^[0-9]{6,15}$",
+          "description": "Phone number digits without spaces or country code (10 digits for +91)."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Verified email from Google sign-in."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["client", "owner"],
+          "description": "Access role; clients cannot elevate their own role."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"],
+          "description": "Registration approval status managed by the owner."
+        },
+        "guardianConsent": {
+          "type": "boolean",
+          "description": "Must be true when submitting registration; covers minor consent when student age < 18."
+        },
+        "termsVersion": {
+          "type": "integer",
+          "description": "Version number of accepted Terms and Conditions."
+        },
+        "termsAcceptedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when Terms and Conditions were accepted."
+        },
+        "rulesVersionAccepted": {
+          "type": "integer",
+          "description": "Latest Class Rules version acknowledged by the client."
+        },
+        "welcomeShown": {
+          "type": "boolean",
+          "description": "Whether the one-time registration welcome screen has been shown."
+        },
+        "approvedGreetingShown": {
+          "type": "boolean",
+          "description": "Whether the one-time post-approval greeting has been shown."
+        },
+        "rejectionReason": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional note from the owner when rejecting a registration."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account was created."
+        }
+      },
+      "required": [
+        "name",
+        "phone",
+        "email",
+        "role",
+        "status",
+        "guardianConsent",
+        "termsVersion",
+        "termsAcceptedAt",
+        "createdAt"
+      ]
+    },
+    "Device": {
+      "title": "Device",
+      "description": "Web push notification token registered by a user device.",
+      "type": "object",
+      "properties": {
+        "fcmToken": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["android", "ios", "web"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["fcmToken", "platform", "updatedAt"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Student enrolled under a client account. Soft-removed via active=false.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owning user UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Student full name."
+        },
+        "relation": {
+          "type": "string",
+          "enum": ["me", "mother", "father", "uncle", "aunt", "other"],
+          "description": "Student's relation to the person registering."
+        },
+        "birthday": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Birth date in YYYY-MM-DD format; age is derived, never stored."
+        },
+        "batchIds": {
+          "type": "array",
+          "description": "Between 1 and 10 batch IDs."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "False when soft-removed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "relation",
+        "birthday",
+        "batchIds",
+        "active",
+        "createdAt"
+      ]
+    },
+    "Batch": {
+      "title": "Batch",
+      "description": "Class batch definition with versioned schedules and monthly fee in rupees.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "className": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "group": {
+          "type": "string",
+          "enum": ["adult", "kids"]
+        },
+        "fee": {
+          "type": "integer"
+        },
+        "schedules": {
+          "type": "array"
+        },
+        "active": {
+          "type": "boolean"
+        }
+      },
+      "required": ["name", "className", "group", "fee", "schedules", "active"]
+    },
+    "Holiday": {
+      "title": "Holiday",
+      "description": "Studio holiday affecting all or selected batches.",
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "allBatches": {
+          "type": "boolean"
+        },
+        "batchIds": {
+          "type": "array"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["date", "allBatches", "batchIds", "createdAt"]
+    },
+    "ExtraClass": {
+      "title": "ExtraClass",
+      "description": "Additional scheduled class session for a batch.",
+      "type": "object",
+      "properties": {
+        "batchId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "start": {
+          "type": "string",
+          "pattern": "^[0-2][0-9]:[0-5][0-9]$"
+        },
+        "end": {
+          "type": "string",
+          "pattern": "^[0-2][0-9]:[0-5][0-9]$"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["batchId", "date", "start", "end", "createdAt"]
+    },
+    "Fee": {
+      "title": "Fee",
+      "description": "Monthly fee record per client account ({uid}_{YYYY-MM}).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "month": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-1][0-9]$"
+        },
+        "items": {
+          "type": "array"
+        },
+        "baseAmount": {
+          "type": "integer"
+        },
+        "dueDate": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["due", "pending", "paid"]
+        },
+        "method": {
+          "type": "string",
+          "enum": ["online", "cash"]
+        },
+        "paidTappedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "approvedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "rejectedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lateFeeOn": {
+          "type": "boolean"
+        },
+        "lateFeeAmount": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "userId",
+        "month",
+        "items",
+        "baseAmount",
+        "dueDate",
+        "status",
+        "lateFeeOn",
+        "lateFeeAmount"
+      ]
+    },
+    "ContentDocument": {
+      "title": "ContentDocument",
+      "description": "Editable Class Rules (content/rules) and Terms and Conditions (content/terms).",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000
+        },
+        "version": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["text", "version", "updatedAt"]
+    },
+    "AppSettings": {
+      "title": "AppSettings",
+      "description": "Global studio settings stored at settings/app.",
+      "type": "object",
+      "properties": {
+        "lateFeePerDay": {
+          "type": "integer"
+        },
+        "lateStartDay": {
+          "type": "integer"
+        },
+        "lateEndDay": {
+          "type": "integer"
+        },
+        "reminderMinutes": {
+          "type": "integer"
+        }
+      },
+      "required": ["lateFeePerDay", "lateStartDay", "lateEndDay", "reminderMinutes"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "In-app notification record per user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["class", "holiday", "extra", "fee", "late", "approval", "rules"]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "read": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "type", "message", "read", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "User profiles containing PII; readable only by the owning user or owner."
+    },
+    "/users/{uid}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/Device" },
+      "description": "Push notification tokens owned by the user."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Students linked to a client user account."
+    },
+    "/batches/{batchId}": {
+      "schema": { "$ref": "#/entities/Batch" },
+      "description": "Class batches and versioned timetables."
+    },
+    "/holidays/{holidayId}": {
+      "schema": { "$ref": "#/entities/Holiday" },
+      "description": "Declared studio holidays."
+    },
+    "/extraClasses/{extraId}": {
+      "schema": { "$ref": "#/entities/ExtraClass" },
+      "description": "Extra scheduled classes."
+    },
+    "/fees/{feeId}": {
+      "schema": { "$ref": "#/entities/Fee" },
+      "description": "Monthly fee records keyed by {uid}_{YYYY-MM}."
+    },
+    "/content/{contentId}": {
+      "schema": { "$ref": "#/entities/ContentDocument" },
+      "description": "Class rules and Terms and Conditions."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppSettings" },
+      "description": "App configuration settings."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Per-user in-app notification feed."
+    }
+  }
+}

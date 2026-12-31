@@ -1,0 +1,206 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Manrope", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --color-plum: #4B3A5A;
+  --color-plum-dark: #3B2D47;
+  --color-plum-soft: #EFE9F1;
+  --color-canvas: #FAF8F6;
+  --color-surface: #FFFFFF;
+  --color-gold: #C9A27E;
+  --color-ink: #26232B;
+  --color-muted: #6F6A74;
+  --color-line: #E7E2EA;
+  --color-paid-bg: #E5F2E9;
+  --color-paid-fg: #1F6B41;
+  --color-due-bg: #FBF0D9;
+  --color-due-fg: #7A5200;
+  --color-pending-bg: #E8EBF7;
+  --color-pending-fg: #35447A;
+  --color-late-bg: #FBE6E3;
+  --color-late-fg: #9B2C22;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    overscroll-behavior-y: none;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    font-family: inherit;
+  }
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+@layer components {
+  .ndf-card {
+    background-color: #FFFFFF;
+    border: 1px solid #E7E2EA;
+    border-radius: 18px;
+  }
+
+  .ndf-btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 48px;
+    padding: 0 1.25rem;
+    border-radius: 14px;
+    background-color: #4B3A5A;
+    color: #FFFFFF;
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.2;
+    transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1), transform 120ms ease;
+  }
+
+  .ndf-btn-primary:hover:not(:disabled) {
+    background-color: #3B2D47;
+  }
+
+  .ndf-btn-primary:active:not(:disabled) {
+    transform: scale(0.985);
+  }
+
+  .ndf-btn-primary:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .ndf-btn-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 48px;
+    padding: 0 1.25rem;
+    border-radius: 14px;
+    background-color: #EFE9F1;
+    color: #4B3A5A;
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.2;
+    transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1), transform 120ms ease;
+  }
+
+  .ndf-btn-secondary:hover:not(:disabled) {
+    background-color: #E5DCE8;
+  }
+
+  .ndf-btn-secondary:active:not(:disabled) {
+    transform: scale(0.985);
+  }
+
+  .ndf-btn-secondary:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .ndf-btn-ghost {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 48px;
+    padding: 0 1rem;
+    border-radius: 14px;
+    background-color: transparent;
+    color: #4B3A5A;
+    font-size: 15px;
+    font-weight: 600;
+    border: 1px solid #E7E2EA;
+    transition: background-color 160ms ease;
+  }
+
+  .ndf-btn-ghost:hover:not(:disabled) {
+    background-color: #EFE9F1;
+  }
+
+  .ndf-input {
+    width: 100%;
+    min-height: 48px;
+    border-radius: 14px;
+    border: 1px solid #DBD4DF;
+    background-color: #FFFFFF;
+    color: #26232B;
+    font-size: 15px;
+    padding: 0.625rem 0.875rem;
+    outline: none;
+    transition: border-color 160ms ease, box-shadow 160ms ease;
+  }
+
+  .ndf-input:focus {
+    border-color: #4B3A5A;
+    box-shadow: 0 0 0 3px rgba(75, 58, 90, 0.14);
+  }
+
+  .ndf-input::placeholder {
+    color: #8A8490;
+  }
+}
+
+@keyframes ndf-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ndf-gold-line {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.animate-ndf-fade {
+  animation: ndf-fade-in 520ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-ndf-line {
+  transform-origin: center;
+  animation: ndf-gold-line 620ms cubic-bezier(0.16, 1, 0.3, 1) 180ms forwards;
+  transform: scaleX(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-ndf-fade {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+  .animate-ndf-line {
+    animation: none;
+    transform: scaleX(1);
+  }
+}
