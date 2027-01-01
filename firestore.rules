@@ -94,9 +94,12 @@ service cloud.firestore {
     }
 
     function isValidDevice(data) {
-      return data.keys().hasAll(['fcmToken', 'platform', 'updatedAt'])
-        && data.keys().hasOnly(['fcmToken', 'platform', 'updatedAt'])
-        && data.fcmToken is string && data.fcmToken.size() >= 1 && data.fcmToken.size() <= 512
+      return data.keys().hasAll(['endpoint', 'p256dh', 'auth', 'platform', 'updatedAt'])
+        && data.keys().hasOnly(['endpoint', 'p256dh', 'auth', 'platform', 'updatedAt'])
+        && data.endpoint is string && data.endpoint.size() >= 10 && data.endpoint.size() <= 2048
+        && data.endpoint.matches('^https://.+')
+        && data.p256dh is string && data.p256dh.size() >= 16 && data.p256dh.size() <= 256
+        && data.auth is string && data.auth.size() >= 8 && data.auth.size() <= 128
         && data.platform in ['android', 'ios', 'web']
         && data.updatedAt is timestamp;
     }
@@ -199,11 +202,12 @@ service cloud.firestore {
 
     function isValidSettings(data) {
       return data.keys().hasAll(['lateFeePerDay', 'lateStartDay', 'lateEndDay', 'reminderMinutes'])
-        && data.keys().hasOnly(['lateFeePerDay', 'lateStartDay', 'lateEndDay', 'reminderMinutes'])
+        && data.keys().hasOnly(['lateFeePerDay', 'lateStartDay', 'lateEndDay', 'reminderMinutes', 'ownerWhatsApp'])
         && data.lateFeePerDay is int && data.lateFeePerDay >= 0 && data.lateFeePerDay <= 10000
         && data.lateStartDay is int && data.lateStartDay >= 1 && data.lateStartDay <= 31
         && data.lateEndDay is int && data.lateEndDay >= 1 && data.lateEndDay <= 31
-        && data.reminderMinutes is int && data.reminderMinutes >= 1 && data.reminderMinutes <= 240;
+        && data.reminderMinutes is int && data.reminderMinutes >= 1 && data.reminderMinutes <= 240
+        && (!('ownerWhatsApp' in data) || (data.ownerWhatsApp is string && (data.ownerWhatsApp == '' || data.ownerWhatsApp.matches('^91[0-9]{10}$'))));
     }
 
     function isValidNotification(data) {
@@ -313,8 +317,8 @@ service cloud.firestore {
       allow delete: if false;
 
       match /devices/{deviceId} {
-        allow get: if isValidId(uid) && isValidId(deviceId) && mine(uid);
-        allow list: if isValidId(uid) && mine(uid);
+        allow get: if isValidId(uid) && isValidId(deviceId) && (mine(uid) || isOwner());
+        allow list: if mine(uid) || isOwner();
         allow create, update: if isValidId(uid) && isValidId(deviceId) && emailVerified() && mine(uid)
           && isValidDevice(incoming())
           && incoming().updatedAt == request.time;

@@ -83,6 +83,7 @@ export interface AppSettings {
   lateStartDay: number;
   lateEndDay: number;
   reminderMinutes: number;
+  ownerWhatsApp?: string;
 }
 
 export interface HolidayRecord {
@@ -211,7 +212,14 @@ export interface NotificationRecord {
 }
 
 export type ClientTab = 'home' | 'calendar' | 'fees' | 'more';
-export type ClientMoreView = 'menu' | 'students' | 'notices' | 'rules' | 'profile';
+export type ClientMoreView = 'menu' | 'students' | 'notices' | 'rules' | 'help' | 'profile';
 
 export type OwnerTab = 'home' | 'approvals' | 'students' | 'more';
-export type OwnerMoreView = 'menu' | 'batches' | 'holidays' | 'notifications' | 'fees' | 'rules';
+export type OwnerMoreView =
+  | 'menu'
+  | 'batches'
+  | 'holidays'
+  | 'notifications'
+  | 'fees'
+  | 'rules'
+  | 'settings';

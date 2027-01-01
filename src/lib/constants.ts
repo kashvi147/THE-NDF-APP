@@ -48,6 +48,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   lateStartDay: 5,
   lateEndDay: 8,
   reminderMinutes: 30,
+  ownerWhatsApp: '',
 };
 
 export const DEFAULT_TEST_LAUNCH_DATE = '2026-12-01';

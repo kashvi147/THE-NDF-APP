@@ -6,9 +6,11 @@ import {
   Check,
   ChevronRight,
   FileText,
+  HelpCircle,
   Home,
   LogOut,
   Menu,
+  MessageSquare,
   Pencil,
   Plus,
   Trash2,
@@ -19,6 +21,7 @@ import {
 import {useEffect, useMemo, useState} from 'react';
 import type {
   AnnouncementRecord,
+  AppSettings,
   BatchRecord,
   ClientMoreView,
   ClientTab,
@@ -31,19 +34,28 @@ import type {
   StudentRecord,
   UserProfile,
 } from '../types';
-import {formatDateLong, formatMonthTitle, getNowIST} from '../lib/calendar';
+import {
+  formatDateLong,
+  formatMonthTitle,
+  getNowIST,
+  getScheduleForDate,
+  getWeekdayISO,
+  holidayAppliesToBatch,
+} from '../lib/calendar';
 import {DEFAULT_RULES_TEXT} from '../lib/constants';
 import {
   acknowledgeRules,
   addStudent,
   completeInvitedProfile,
   markApprovedGreetingShown,
+  markWelcomeShown,
   softRemoveStudent,
   updateMyProfile,
   updateStudent,
 } from '../lib/firestoreApi';
 import {formatReadableError} from '../lib/firebase';
 import {
+  buildFeeReminderDocId,
   calculateAge,
   firstName,
   formatBatchSchedule,
@@ -53,6 +65,7 @@ import {
   formatTime12h,
   formatTimestampIST,
   getFeeReminderInfo,
+  isActionableFeeReminderStage,
   relationLabel,
   validatePhone,
 } from '../lib/helpers';
@@ -61,7 +74,10 @@ import {ClassCalendar} from './ClassCalendar';
 import {ClientFeesView} from './ClientFeesView';
 import {CompleteInviteInfoModal} from './CompleteInviteInfoModal';
 import {ConfirmDialog} from './ConfirmDialog';
+import {GuidedTour, type TourStep} from './GuidedTour';
+import {FloatingHelpBot, HelpChatView} from './HelpChatView';
 import {PhoneInput} from './PhoneInput';
+import {PushNotificationsCard} from './PushNotificationsCard';
 import {PWAInstallButton} from './PWAInstallButton';
 import {StudentFormModal} from './StudentFormModal';
 
@@ -76,6 +92,7 @@ interface ClientAppProps {
   notifications: NotificationRecord[];
   rules: ContentDoc | null;
   terms: ContentDoc | null;
+  settings?: AppSettings;
   onRefreshData: () => Promise<void>;
   onUserUpdated: (patch: Partial<UserProfile>) => void;
   onSignOut: () => void;
@@ -93,6 +110,7 @@ export function ClientApp({
   notifications,
   rules,
   terms,
+  settings,
   onRefreshData,
   onUserUpdated,
   onSignOut,
@@ -100,6 +118,7 @@ export function ClientApp({
 }: ClientAppProps) {
   const [tab, setTab] = useState<ClientTab>('home');
   const [moreView, setMoreView] = useState<ClientMoreView>('menu');
+  const [noticeFilter, setNoticeFilter] = useState<'all' | 'fees' | 'schedule' | 'events'>('all');
 
   // Student management
   const [studentModalOpen, setStudentModalOpen] = useState(false);
@@ -121,12 +140,45 @@ export function ClientApp({
   const [showApprovedBanner, setShowApprovedBanner] = useState(!user.approvedGreetingShown);
   const [completeInfoOpen, setCompleteInfoOpen] = useState(false);
   const [completeInfoBusy, setCompleteInfoBusy] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
 
   useEffect(() => {
     setProfileName(user.name);
     setProfileCode(user.countryCode || '+91');
     setProfilePhone(user.phone);
   }, [user.name, user.countryCode, user.phone]);
+
+  useEffect(() => {
+    const openFromPath = (rawUrl: string) => {
+      try {
+        const parsed = new URL(rawUrl, window.location.origin);
+        if (parsed.searchParams.get('open') === 'fees') {
+          setTab('fees');
+          return true;
+        }
+      } catch {
+        // Ignore malformed URL
+      }
+      return false;
+    };
+
+    if (openFromPath(window.location.href)) {
+      const cleanUrl = `${window.location.pathname}${window.location.hash}`;
+      window.history.replaceState({}, '', cleanUrl);
+    }
+
+    if (!('serviceWorker' in navigator)) return;
+    const handleSwMessage = (event: MessageEvent) => {
+      const data = event.data as {type?: string; url?: string} | undefined;
+      if (data?.type === 'ndf-navigate' && typeof data.url === 'string') {
+        openFromPath(data.url);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    };
+  }, []);
 
   const activeStudents = useMemo(() => students.filter((s) => s.active), [students]);
   const batchMap = useMemo(() => new Map(batches.map((b) => [b.id, b])), [batches]);
@@ -168,6 +220,81 @@ export function ClientApp({
     [fees],
   );
 
+  const nextUpcomingClass = useMemo(() => {
+    if (clientBatchIdSet.size === 0) return null;
+    const now = getNowIST();
+    const todayIST = now.date;
+    const [nh, nm] = now.time.split(':').map(Number);
+    const nowMins = (Number.isFinite(nh) ? nh : 0) * 60 + (Number.isFinite(nm) ? nm : 0);
+    const [sy, sm, sd] = todayIST.split('-').map(Number);
+
+    const candidates: {
+      date: string;
+      start: string;
+      end: string;
+      batchName: string;
+      isExtra: boolean;
+      isToday: boolean;
+      sortKey: string;
+    }[] = [];
+
+    for (let offset = 0; offset <= 14; offset += 1) {
+      const dt = new Date(Date.UTC(sy, sm - 1, sd + offset));
+      const dateStr = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+      const weekday = getWeekdayISO(dateStr);
+      const isToday = offset === 0;
+
+      for (const batchId of clientBatchIdSet) {
+        const batch = batchMap.get(batchId);
+        if (!batch || !batch.active) continue;
+        const isHoliday = holidays.some((h) => h.date === dateStr && holidayAppliesToBatch(h, batchId));
+        if (isHoliday) continue;
+
+        const schedule = getScheduleForDate(batch, dateStr);
+        if (schedule) {
+          for (const slot of schedule.slots) {
+            if (slot.weekday !== weekday) continue;
+            const [sh, smin] = slot.start.split(':').map(Number);
+            const slotMins = (Number.isFinite(sh) ? sh : 0) * 60 + (Number.isFinite(smin) ? smin : 0);
+            if (isToday && slotMins <= nowMins) continue;
+            candidates.push({
+              date: dateStr,
+              start: slot.start,
+              end: slot.end,
+              batchName: batch.name,
+              isExtra: false,
+              isToday,
+              sortKey: `${dateStr}T${slot.start}`,
+            });
+          }
+        }
+      }
+
+      for (const ex of extraClasses) {
+        if (ex.date !== dateStr || !clientBatchIdSet.has(ex.batchId)) continue;
+        const batch = batchMap.get(ex.batchId);
+        if (!batch) continue;
+        const [eh, emin] = ex.start.split(':').map(Number);
+        const exMins = (Number.isFinite(eh) ? eh : 0) * 60 + (Number.isFinite(emin) ? emin : 0);
+        if (isToday && exMins <= nowMins) continue;
+        candidates.push({
+          date: dateStr,
+          start: ex.start,
+          end: ex.end,
+          batchName: batch.name,
+          isExtra: true,
+          isToday,
+          sortKey: `${dateStr}T${ex.start}`,
+        });
+      }
+
+      if (candidates.length > 0) break;
+    }
+
+    candidates.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+    return candidates[0] ?? null;
+  }, [clientBatchIdSet, batchMap, holidays, extraClasses]);
+
   const activeFeeReminders = useMemo(() => {
     const todayIST = getNowIST().date;
     return fees
@@ -181,8 +308,254 @@ export function ClientApp({
           todayIST,
         }),
       }))
-      .filter((entry) => entry.info.stage === 'day4' || entry.info.stage === 'day5');
+      .filter((entry) => isActionableFeeReminderStage(entry.info.stage));
   }, [fees]);
+
+  type ClientNoticeItem = {
+    id: string;
+    kind: 'approval' | 'fee' | 'late' | 'holiday' | 'extra' | 'class' | 'event';
+    badge: string;
+    title: string;
+    message: string;
+    meta: string;
+    priority: number;
+    sortDate: string;
+    action?: 'fees';
+  };
+
+  const latestNotices = useMemo<ClientNoticeItem[]>(() => {
+    const now = getNowIST();
+    const todayIST = now.date;
+    const nowKey = `${now.date}T${now.time}`;
+    const [nh, nm] = now.time.split(':').map(Number);
+    const nowMins = (Number.isFinite(nh) ? nh : 0) * 60 + (Number.isFinite(nm) ? nm : 0);
+    const weekday = getWeekdayISO(todayIST);
+    const recentCutoffDate = (() => {
+      const [y, m, d] = todayIST.split('-').map(Number);
+      const dt = new Date(Date.UTC(y, m - 1, d - 7));
+      return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+    })();
+
+    const items: ClientNoticeItem[] = [];
+    const liveFeeNotifIds = new Set<string>();
+
+    // 1) Active fee & late-fee reminders (month-end eve, 1st-3rd, 4th, 5th+)
+    for (const entry of activeFeeReminders) {
+      if (isActionableFeeReminderStage(entry.info.stage)) {
+        liveFeeNotifIds.add(buildFeeReminderDocId(entry.fee.id, entry.info.stage));
+      }
+      const isLate = entry.info.stage === 'day5';
+      items.push({
+        id: `live-fee-${entry.fee.id}-${entry.info.stage}`,
+        kind: isLate ? 'late' : 'fee',
+        badge: isLate ? 'Late fee' : 'Fee reminder',
+        title: entry.info.label,
+        message: entry.info.message,
+        meta: `${formatMonthTitle(entry.fee.month)} · Tap to open Fees`,
+        priority: isLate ? 100 : 95,
+        sortDate: todayIST,
+        action: 'fees',
+      });
+    }
+
+    // 2) Saved in-app notifications (deduplicated against live fee cards)
+    for (const notif of notifications) {
+      if (liveFeeNotifIds.has(notif.id)) continue;
+      const isFee = notif.type === 'fee' || notif.type === 'late';
+      const createdDate = notif.createdAt?.toDate?.()
+        ? new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Kolkata',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+          }).format(notif.createdAt.toDate())
+        : todayIST;
+      items.push({
+        id: `notif-${notif.id}`,
+        kind:
+          notif.type === 'approval'
+            ? 'approval'
+            : notif.type === 'late'
+              ? 'late'
+              : notif.type === 'fee'
+                ? 'fee'
+                : notif.type === 'holiday'
+                  ? 'holiday'
+                  : notif.type === 'extra'
+                    ? 'extra'
+                    : notif.type === 'class'
+                      ? 'class'
+                      : 'event',
+        badge:
+          notif.type === 'approval'
+            ? 'Approved'
+            : notif.type === 'late'
+              ? 'Late fee'
+              : notif.type === 'fee'
+                ? 'Fee reminder'
+                : notif.type === 'holiday'
+                  ? 'Holiday'
+                  : notif.type === 'extra'
+                    ? 'Extra class'
+                    : notif.type === 'class'
+                      ? 'Class reminder'
+                      : 'Update',
+        title:
+          notif.type === 'approval'
+            ? 'Registration approved'
+            : notif.type === 'late'
+              ? 'Late fee notice'
+              : notif.type === 'fee'
+                ? 'Fee reminder'
+                : notif.type === 'holiday'
+                  ? 'Holiday notice'
+                  : notif.type === 'extra'
+                    ? 'Extra class notice'
+                    : notif.type === 'class'
+                      ? 'Class reminder'
+                      : 'Studio notice',
+        message: notif.message,
+        meta: `${formatTimestampIST(notif.createdAt)}${isFee ? ' · Tap to open Fees' : ''}`,
+        priority: notif.type === 'approval' ? 92 : isFee ? 90 : 60,
+        sortDate: createdDate,
+        action: isFee ? 'fees' : undefined,
+      });
+    }
+
+    // 3) Today's upcoming regular class & holiday reminders at class timings
+    const todayHolidays = holidays.filter((h) => h.date === todayIST);
+    for (const batchId of clientBatchIdSet) {
+      const batch = batchMap.get(batchId);
+      if (!batch || !batch.active) continue;
+      const schedule = getScheduleForDate(batch, todayIST);
+      if (!schedule) continue;
+      const matchingHoliday = todayHolidays.find((h) => holidayAppliesToBatch(h, batchId));
+
+      for (const slot of schedule.slots) {
+        if (slot.weekday !== weekday) continue;
+        const [sh, sm] = slot.start.split(':').map(Number);
+        const startMins = (Number.isFinite(sh) ? sh : 0) * 60 + (Number.isFinite(sm) ? sm : 0);
+        const diff = startMins - nowMins;
+        if (diff < 0) continue; // Already started
+
+        if (matchingHoliday) {
+          items.push({
+            id: `today-hol-${batchId}-${slot.start}`,
+            kind: 'holiday',
+            badge: 'Holiday',
+            title: `Holiday reminder · ${batch.name}`,
+            message: matchingHoliday.note
+              ? `No ${batch.name} class today at ${formatTime12h(slot.start)} — ${matchingHoliday.note}.`
+              : `No ${batch.name} class today at ${formatTime12h(slot.start)} (studio holiday).`,
+            meta: `${formatDateLong(todayIST)} · ${formatTime12h(slot.start)} IST`,
+            priority: diff <= 60 ? 88 : 72,
+            sortDate: `${todayIST}T${slot.start}`,
+          });
+        } else {
+          items.push({
+            id: `today-cls-${batchId}-${slot.start}`,
+            kind: 'class',
+            badge: diff <= 60 ? 'Starting soon' : 'Today',
+            title: `Class reminder · ${batch.name}`,
+            message:
+              diff <= 35
+                ? `Your ${batch.name} class starts at ${formatTime12h(slot.start)} (in about ${Math.max(diff, 1)} min). Please be on time!`
+                : `Your ${batch.name} class is today at ${formatTime12h(slot.start)}–${formatTime12h(slot.end)}. Reminder triggers 30 min before class.`,
+            meta: `${formatDateLong(todayIST)} · ${formatTime12h(slot.start)} IST`,
+            priority: diff <= 60 ? 86 : 65,
+            sortDate: `${todayIST}T${slot.start}`,
+          });
+        }
+      }
+    }
+
+    // 4) Holidays affecting client batches (upcoming & past 7 days)
+    for (const h of holidays) {
+      if (h.date < recentCutoffDate) continue;
+      const applies = h.allBatches || h.batchIds.some((id) => clientBatchIdSet.has(id));
+      if (!applies) continue;
+      const targetNames = h.allBatches
+        ? 'All batches'
+        : h.batchIds
+            .filter((id) => clientBatchIdSet.has(id))
+            .map((id) => batchMap.get(id)?.name || id)
+            .join(', ');
+      items.push({
+        id: `hol-${h.id}`,
+        kind: 'holiday',
+        badge: 'Holiday',
+        title: `Holiday · ${targetNames || 'Studio'}`,
+        message: h.note
+          ? `No class on ${formatDateLong(h.date)}: ${h.note}`
+          : `No class on ${formatDateLong(h.date)}.`,
+        meta: `${formatDateLong(h.date)}`,
+        priority: h.date >= todayIST ? 75 : 35,
+        sortDate: h.date,
+      });
+    }
+
+    // 5) Extra classes affecting client batches (upcoming & past 7 days)
+    for (const ex of extraClasses) {
+      if (ex.date < recentCutoffDate) continue;
+      if (!clientBatchIdSet.has(ex.batchId)) continue;
+      const batchName = batchMap.get(ex.batchId)?.name || ex.batchId;
+      const timeRange = `${formatTime12h(ex.start)}–${formatTime12h(ex.end)}`;
+      items.push({
+        id: `ext-${ex.id}`,
+        kind: 'extra',
+        badge: 'Extra class',
+        title: `Extra class · ${batchName}`,
+        message: ex.note
+          ? `${formatDateLong(ex.date)}, ${timeRange}. ${ex.note}`
+          : `${formatDateLong(ex.date)}, ${timeRange}.`,
+        meta: `${formatDateLong(ex.date)} · ${timeRange} IST`,
+        priority: ex.date >= todayIST ? 76 : 36,
+        sortDate: `${ex.date}T${ex.start}`,
+      });
+    }
+
+    // 6) Published owner event announcements
+    for (const notice of visibleNotices) {
+      items.push({
+        id: `event-${notice.id}`,
+        kind: 'event',
+        badge: 'Event',
+        title: notice.title,
+        message: notice.message,
+        meta: `${formatDateLong(notice.scheduledDate)} · ${formatTime12h(notice.scheduledTime)} IST`,
+        priority: notice.scheduledDate >= todayIST ? 80 : 50,
+        sortDate: notice.scheduledAt || nowKey,
+      });
+    }
+
+    return items.sort((a, b) => {
+      if (b.priority !== a.priority) return b.priority - a.priority;
+      return b.sortDate.localeCompare(a.sortDate);
+    });
+  }, [activeFeeReminders, batchMap, clientBatchIdSet, extraClasses, holidays, notifications, visibleNotices]);
+
+  const filteredNotices = useMemo(() => {
+    if (noticeFilter === 'all') return latestNotices;
+    if (noticeFilter === 'fees') {
+      return latestNotices.filter((n) => n.kind === 'fee' || n.kind === 'late');
+    }
+    if (noticeFilter === 'schedule') {
+      return latestNotices.filter(
+        (n) => n.kind === 'class' || n.kind === 'holiday' || n.kind === 'extra',
+      );
+    }
+    return latestNotices.filter((n) => n.kind === 'event' || n.kind === 'approval');
+  }, [latestNotices, noticeFilter]);
+
+  const noticeBadgeClass = (kind: ClientNoticeItem['kind']) => {
+    if (kind === 'approval') return 'bg-paid-bg text-paid-fg';
+    if (kind === 'late') return 'bg-late-bg text-late-fg';
+    if (kind === 'fee') return 'bg-pending-bg text-pending-fg';
+    if (kind === 'holiday') return 'bg-pending-bg text-pending-fg';
+    if (kind === 'extra') return 'bg-paid-bg text-paid-fg';
+    if (kind === 'class') return 'bg-plum-soft text-plum';
+    return 'bg-plum-soft text-plum';
+  };
 
   const dismissApprovedGreeting = async () => {
     setShowApprovedBanner(false);
@@ -193,6 +566,133 @@ export function ClientApp({
       // Non-critical UI flag
     }
   };
+
+  const clientTourStorageKey = `ndf_tour_seen_client_${user.uid}`;
+
+  useEffect(() => {
+    if (tab !== 'home' || needsMoreInfo) return;
+    if (user.welcomeShown) return;
+    try {
+      if (window.localStorage.getItem(clientTourStorageKey) === '1') return;
+    } catch {
+      // Ignore storage access errors
+    }
+    const timer = window.setTimeout(() => {
+      setTourOpen(true);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [tab, needsMoreInfo, user.welcomeShown, clientTourStorageKey]);
+
+  const completeClientTour = async () => {
+    setTourOpen(false);
+    setTab('home');
+    setMoreView('menu');
+    try {
+      window.localStorage.setItem(clientTourStorageKey, '1');
+    } catch {
+      // Ignore storage errors
+    }
+    if (!user.welcomeShown) {
+      onUserUpdated({welcomeShown: true});
+      try {
+        await markWelcomeShown(user.uid);
+      } catch {
+        // Non-critical UI flag
+      }
+    }
+  };
+
+  const replayClientTour = () => {
+    setTab('home');
+    setMoreView('menu');
+    setTourOpen(true);
+  };
+
+  const clientTourSteps = useMemo<TourStep[]>(
+    () => [
+      {
+        id: 'next-class',
+        target: 'client-next-class',
+        title: 'Next class',
+        description: 'See your next upcoming class date and time right on Home.',
+        onEnter: () => {
+          setTab('home');
+          setMoreView('menu');
+        },
+      },
+      {
+        id: 'fee-status',
+        target: 'client-fee-status',
+        title: 'Fee status',
+        description: 'Check your monthly fee total and whether bills are due or paid.',
+        onEnter: () => {
+          setTab('home');
+          setMoreView('menu');
+        },
+      },
+      {
+        id: 'calendar',
+        target: 'client-nav-calendar',
+        title: 'Calendar',
+        description: 'View all regular classes, holidays, and extra sessions here.',
+        onEnter: () => {
+          setTab('home');
+          setMoreView('menu');
+        },
+      },
+      {
+        id: 'fees',
+        target: 'client-nav-fees',
+        title: 'Fees',
+        description: 'Open Fees to pay bills and keep track of payment approvals.',
+        onEnter: () => {
+          setTab('home');
+          setMoreView('menu');
+        },
+      },
+      {
+        id: 'students',
+        target: 'client-students',
+        title: 'Students',
+        description: 'Manage your students and add class times to your phone calendar.',
+        onEnter: () => {
+          setTab('home');
+          setMoreView('menu');
+        },
+      },
+      {
+        id: 'rules',
+        target: 'client-more-rules',
+        title: 'Class rules',
+        description: 'Read studio rules here anytime they are updated.',
+        onEnter: () => {
+          setTab('more');
+          setMoreView('menu');
+        },
+      },
+      {
+        id: 'install-app',
+        target: 'client-install-app',
+        title: 'Add to Home Screen',
+        description: 'Add NDF to your phone home screen for quick, app-like access.',
+        onEnter: () => {
+          setTab('more');
+          setMoreView('menu');
+        },
+      },
+      {
+        id: 'help',
+        target: 'client-more-help',
+        title: 'Help',
+        description: 'Ask quick questions about NDF or message the owner on WhatsApp here.',
+        onEnter: () => {
+          setTab('more');
+          setMoreView('menu');
+        },
+      },
+    ],
+    [],
+  );
 
   const handleAckRules = async () => {
     setRulesBusy(true);
@@ -524,6 +1024,13 @@ export function ClientApp({
                 <button
                   key={item.id}
                   type="button"
+                  data-tour={
+                    item.id === 'calendar'
+                      ? 'client-nav-calendar'
+                      : item.id === 'fees'
+                        ? 'client-nav-fees'
+                        : undefined
+                  }
                   onClick={() => {
                     setTab(item.id);
                     if (item.id === 'more') setMoreView('menu');
@@ -578,6 +1085,18 @@ export function ClientApp({
             </button>
             <button
               type="button"
+              onClick={() => openMoreSubView('help')}
+              className={`flex min-h-[44px] w-full items-center gap-3 rounded-[12px] px-3.5 text-[14px] font-medium transition ${
+                tab === 'more' && moreView === 'help'
+                  ? 'bg-plum-soft/70 text-plum'
+                  : 'text-muted hover:bg-canvas hover:text-ink'
+              }`}
+            >
+              <MessageSquare className="h-4 w-4" aria-hidden="true" />
+              <span>Help</span>
+            </button>
+            <button
+              type="button"
               onClick={() => openMoreSubView('profile')}
               className={`flex min-h-[44px] w-full items-center gap-3 rounded-[12px] px-3.5 text-[14px] font-medium transition ${
                 tab === 'more' && moreView === 'profile'
@@ -611,9 +1130,20 @@ export function ClientApp({
       <header className="sticky top-0 z-30 border-b border-line bg-canvas/95 backdrop-blur-md pt-safe lg:hidden">
         <div className="flex h-14 items-center justify-between px-5">
           <img src="/logo-plum.png" alt="NDF" className="h-6 w-auto object-contain" />
-          <span className="text-[14px] font-semibold text-muted truncate max-w-[180px]">
-            {firstName(user.name)}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-[14px] font-semibold text-muted truncate max-w-[140px]">
+              {firstName(user.name)}
+            </span>
+            <button
+              type="button"
+              onClick={() => openMoreSubView('help')}
+              aria-label="Open Help"
+              className="flex min-h-[38px] items-center gap-1 rounded-[10px] bg-plum-soft/70 px-2.5 text-[12px] font-semibold text-plum transition hover:bg-plum-soft"
+            >
+              <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Help</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -749,8 +1279,45 @@ export function ClientApp({
               </div>
             )}
 
+            <div
+              data-tour="client-next-class"
+              className="ndf-card flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="min-w-0">
+                <div className="text-[12px] font-semibold uppercase tracking-wide text-plum">
+                  Next class
+                </div>
+                {nextUpcomingClass ? (
+                  <>
+                    <div className="mt-1 text-[17px] font-bold text-ink truncate">
+                      {nextUpcomingClass.batchName}
+                      {nextUpcomingClass.isExtra ? ' (Extra)' : ''}
+                    </div>
+                    <div className="mt-0.5 text-[14px] text-muted tabular-nums">
+                      {nextUpcomingClass.isToday
+                        ? 'Today'
+                        : formatDateLong(nextUpcomingClass.date)}{' '}
+                      · {formatTime12h(nextUpcomingClass.start)}–
+                      {formatTime12h(nextUpcomingClass.end)}
+                    </div>
+                  </>
+                ) : (
+                  <p className="mt-1 text-[14px] text-muted">
+                    No upcoming classes found in the next 2 weeks.
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setTab('calendar')}
+                className="ndf-btn-secondary shrink-0 min-h-[42px] px-4 text-[13px] whitespace-nowrap"
+              >
+                Open calendar
+              </button>
+            </div>
+
             <div className="grid gap-4 md:grid-cols-2">
-              <div className="ndf-card p-5">
+              <div data-tour="client-students" className="ndf-card p-5">
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="text-[17px] font-semibold text-ink">Your students</h2>
                   <button
@@ -797,7 +1364,7 @@ export function ClientApp({
                 )}
               </div>
 
-              <div className="ndf-card p-5 flex flex-col justify-between">
+              <div data-tour="client-fee-status" className="ndf-card p-5 flex flex-col justify-between">
                 <div>
                   <h2 className="text-[17px] font-semibold text-ink">Monthly summary</h2>
                   <div className="mt-3 text-[28px] font-bold text-ink tabular-nums">
@@ -832,46 +1399,64 @@ export function ClientApp({
               </div>
             </div>
 
-            {visibleNotices.length > 0 && (
+            {latestNotices.length > 0 && (
               <div className="ndf-card p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Bell className="h-4 w-4 text-plum" aria-hidden="true" />
                     <h2 className="text-[17px] font-semibold text-ink">Latest notices</h2>
                   </div>
-                  {visibleNotices.length > 2 && (
-                    <button
-                      type="button"
-                      onClick={() => openMoreSubView('notices')}
-                      className="text-[13px] font-semibold text-plum hover:underline"
-                    >
-                      View all ({visibleNotices.length})
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => openMoreSubView('notices')}
+                    className="text-[13px] font-semibold text-plum hover:underline"
+                  >
+                    View all ({latestNotices.length})
+                  </button>
                 </div>
                 <ul className="space-y-2.5">
-                  {visibleNotices.slice(0, 2).map((notice) => (
-                    <li
-                      key={notice.id}
-                      className="rounded-[14px] border border-line bg-canvas p-3.5"
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="text-[15px] font-bold text-ink">{notice.title}</div>
-                        <span className="shrink-0 rounded-full bg-plum-soft px-2.5 py-0.5 text-[11px] font-semibold text-plum">
-                          Event
-                        </span>
-                      </div>
-                      <p className="mt-1 whitespace-pre-line text-[14px] leading-relaxed text-ink">
-                        {notice.message}
-                      </p>
-                      <div className="mt-1.5 text-[12px] text-muted tabular-nums">
-                        {formatDateLong(notice.scheduledDate)} · {formatTime12h(notice.scheduledTime)}
-                      </div>
-                    </li>
-                  ))}
+                  {latestNotices.slice(0, 4).map((notice) => {
+                    const inner = (
+                      <>
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="text-[15px] font-bold text-ink">{notice.title}</div>
+                          <span
+                            className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${noticeBadgeClass(notice.kind)}`}
+                          >
+                            {notice.badge}
+                          </span>
+                        </div>
+                        <p className="mt-1 whitespace-pre-line text-[14px] leading-relaxed text-ink">
+                          {notice.message}
+                        </p>
+                        <div className="mt-1.5 text-[12px] text-muted tabular-nums">
+                          {notice.meta}
+                        </div>
+                      </>
+                    );
+                    return (
+                      <li key={notice.id}>
+                        {notice.action === 'fees' ? (
+                          <button
+                            type="button"
+                            onClick={() => setTab('fees')}
+                            className="w-full rounded-[14px] border border-line bg-canvas p-3.5 text-left transition hover:border-plum/40 hover:bg-plum-soft/30"
+                          >
+                            {inner}
+                          </button>
+                        ) : (
+                          <div className="rounded-[14px] border border-line bg-canvas p-3.5">
+                            {inner}
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
             )}
+
+            <PushNotificationsCard uid={user.uid} role="client" showToast={showToast} />
 
             <PWAInstallButton variant="card" />
           </div>
@@ -943,9 +1528,9 @@ export function ClientApp({
                   <div>
                     <div className="text-[15px] font-semibold text-ink">Notices &amp; events</div>
                     <div className="text-[13px] text-muted">
-                      {visibleNotices.length === 0
+                      {latestNotices.length === 0
                         ? 'No notices yet'
-                        : `${visibleNotices.length} ${visibleNotices.length === 1 ? 'message' : 'messages'} from NDF`}
+                        : `${latestNotices.length} ${latestNotices.length === 1 ? 'update' : 'updates'} from NDF`}
                     </div>
                   </div>
                 </div>
@@ -954,6 +1539,7 @@ export function ClientApp({
 
               <button
                 type="button"
+                data-tour="client-more-rules"
                 onClick={() => setMoreView('rules')}
                 className="flex min-h-[64px] w-full items-center justify-between px-5 text-left transition hover:bg-canvas"
               >
@@ -981,9 +1567,48 @@ export function ClientApp({
                     <User className="h-5 w-5" aria-hidden="true" />
                   </div>
                   <div>
-                    <div className="text-[15px] font-semibold text-ink">Profile</div>
+                    <div className="text-[15px] font-semibold text-ink">Profile &amp; settings</div>
                     <div className="text-[13px] text-muted tabular-nums">
-                      {formatPhoneDisplay(user.phone, user.countryCode)}
+                      {formatPhoneDisplay(user.phone, user.countryCode)} · notifications
+                    </div>
+                  </div>
+                </div>
+                <ChevronRight className="h-5 w-5 text-muted" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                data-tour="client-more-help"
+                onClick={() => setMoreView('help')}
+                className="flex min-h-[64px] w-full items-center justify-between px-5 text-left transition hover:bg-canvas"
+              >
+                <div className="flex items-center gap-3.5">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-plum-soft text-plum">
+                    <MessageSquare className="h-5 w-5" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <div className="text-[15px] font-semibold text-ink">Help</div>
+                    <div className="text-[13px] text-muted">
+                      Ask questions or message the owner on WhatsApp
+                    </div>
+                  </div>
+                </div>
+                <ChevronRight className="h-5 w-5 text-muted" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={replayClientTour}
+                className="flex min-h-[64px] w-full items-center justify-between px-5 text-left transition hover:bg-canvas"
+              >
+                <div className="flex items-center gap-3.5">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-plum-soft text-plum">
+                    <HelpCircle className="h-5 w-5" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <div className="text-[15px] font-semibold text-ink">Replay tour</div>
+                    <div className="text-[13px] text-muted">
+                      Walk through NDF features again
                     </div>
                   </div>
                 </div>
@@ -991,13 +1616,22 @@ export function ClientApp({
               </button>
             </div>
 
-            <PWAInstallButton variant="card" />
+            <div data-tour="client-install-app">
+              <PWAInstallButton variant="card" />
+            </div>
 
             <button type="button" onClick={onSignOut} className="ndf-btn-ghost w-full">
               <LogOut className="h-4 w-4" aria-hidden="true" />
               <span>Sign out</span>
             </button>
           </div>
+        )}
+
+        {tab === 'more' && moreView === 'help' && (
+          <HelpChatView
+            ownerWhatsApp={settings?.ownerWhatsApp}
+            onBack={() => setMoreView('menu')}
+          />
         )}
 
         {tab === 'more' && moreView === 'students' && renderStudentsList()}
@@ -1016,28 +1650,81 @@ export function ClientApp({
               <h1 className="text-[24px] font-bold tracking-tight text-ink">Notices &amp; events</h1>
             </div>
 
-            {visibleNotices.length === 0 ? (
+            <PushNotificationsCard uid={user.uid} role="client" showToast={showToast} />
+
+            {latestNotices.length > 0 && (
+              <div className="inline-flex flex-wrap rounded-[14px] bg-plum-soft/70 p-1">
+                {(
+                  [
+                    {id: 'all', label: `All (${latestNotices.length})`},
+                    {
+                      id: 'fees',
+                      label: `Fees (${latestNotices.filter((n) => n.kind === 'fee' || n.kind === 'late').length})`,
+                    },
+                    {
+                      id: 'schedule',
+                      label: `Classes (${latestNotices.filter((n) => n.kind === 'class' || n.kind === 'holiday' || n.kind === 'extra').length})`,
+                    },
+                    {
+                      id: 'events',
+                      label: `Events (${latestNotices.filter((n) => n.kind === 'event' || n.kind === 'approval').length})`,
+                    },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setNoticeFilter(item.id)}
+                    className={`min-h-[38px] rounded-[10px] px-3 text-[13px] font-semibold whitespace-nowrap transition ${
+                      noticeFilter === item.id ? 'bg-surface text-plum' : 'text-muted hover:text-ink'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {filteredNotices.length === 0 ? (
               <div className="ndf-card p-6 text-center text-[15px] text-muted">
-                Nothing here yet.
+                {latestNotices.length === 0 ? 'Nothing here yet.' : 'No notices in this filter.'}
               </div>
             ) : (
               <div className="space-y-3">
-                {visibleNotices.map((notice) => (
-                  <div key={notice.id} className="ndf-card p-5">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <h2 className="text-[16px] font-bold text-ink">{notice.title}</h2>
-                      <span className="shrink-0 rounded-full bg-plum-soft px-2.5 py-0.5 text-[12px] font-semibold text-plum">
-                        Event
-                      </span>
+                {filteredNotices.map((notice) => {
+                  const inner = (
+                    <>
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <h2 className="text-[16px] font-bold text-ink">{notice.title}</h2>
+                        <span
+                          className={`shrink-0 rounded-full px-2.5 py-0.5 text-[12px] font-semibold ${noticeBadgeClass(notice.kind)}`}
+                        >
+                          {notice.badge}
+                        </span>
+                      </div>
+                      <p className="mt-2 whitespace-pre-line text-[14px] leading-relaxed text-ink">
+                        {notice.message}
+                      </p>
+                      <p className="mt-3 text-[12px] text-muted tabular-nums">
+                        {notice.meta}
+                      </p>
+                    </>
+                  );
+                  return notice.action === 'fees' ? (
+                    <button
+                      key={notice.id}
+                      type="button"
+                      onClick={() => setTab('fees')}
+                      className="ndf-card block w-full p-5 text-left transition hover:border-plum/40 hover:bg-plum-soft/20"
+                    >
+                      {inner}
+                    </button>
+                  ) : (
+                    <div key={notice.id} className="ndf-card p-5">
+                      {inner}
                     </div>
-                    <p className="mt-2 whitespace-pre-line text-[14px] leading-relaxed text-ink">
-                      {notice.message}
-                    </p>
-                    <p className="mt-3 text-[12px] text-muted tabular-nums">
-                      {formatDateLong(notice.scheduledDate)} · {formatTime12h(notice.scheduledTime)} IST
-                    </p>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1199,6 +1886,8 @@ export function ClientApp({
               )}
             </div>
 
+            <PushNotificationsCard uid={user.uid} role="client" showToast={showToast} />
+
             <PWAInstallButton variant="card" />
 
             <button type="button" onClick={onSignOut} className="ndf-btn-ghost w-full lg:hidden">
@@ -1222,6 +1911,13 @@ export function ClientApp({
               <button
                 key={item.id}
                 type="button"
+                data-tour={
+                  item.id === 'calendar'
+                    ? 'client-nav-calendar'
+                    : item.id === 'fees'
+                      ? 'client-nav-fees'
+                      : undefined
+                }
                 onClick={() => {
                   setTab(item.id);
                   if (item.id === 'more') setMoreView('menu');
@@ -1277,6 +1973,18 @@ export function ClientApp({
         busy={studentBusy}
         onConfirm={() => void handleConfirmRemove()}
         onCancel={() => setRemovingStudent(null)}
+      />
+
+      <GuidedTour
+        open={tourOpen}
+        steps={clientTourSteps}
+        onFinish={() => void completeClientTour()}
+        onSkip={() => void completeClientTour()}
+      />
+
+      <FloatingHelpBot
+        ownerWhatsApp={settings?.ownerWhatsApp}
+        hidden={tourOpen || (tab === 'more' && moreView === 'help')}
       />
     </div>
   );

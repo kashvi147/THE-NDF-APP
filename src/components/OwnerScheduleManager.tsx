@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  Bell,
   CalendarDays,
   CalendarPlus,
   Check,
@@ -27,6 +28,7 @@ import {
   buildWhatsAppShareUrl,
   formatTime12h,
 } from '../lib/helpers';
+import {sendPushEvent} from '../lib/webPush';
 import {ClassCalendar} from './ClassCalendar';
 import {ConfirmDialog} from './ConfirmDialog';
 
@@ -79,6 +81,7 @@ export function OwnerScheduleManager({
   const [extError, setExtError] = useState<string | null>(null);
   const [extBusy, setExtBusy] = useState(false);
   const [deletingExtra, setDeletingExtra] = useState<ExtraClassRecord | null>(null);
+  const [pushBusyId, setPushBusyId] = useState<string | null>(null);
 
   const batchMap = useMemo(() => new Map(batches.map((b) => [b.id, b])), [batches]);
   const nowIST = getNowIST();
@@ -172,8 +175,17 @@ export function OwnerScheduleManager({
         await updateHoliday(editingHoliday.id, payload);
         showToast('Holiday updated.');
       } else {
-        await createHoliday(payload);
-        showToast('Holiday added. Calendar updated.');
+        const holidayId = await createHoliday(payload);
+        try {
+          const pushRes = await sendPushEvent({kind: 'holiday', holidayId});
+          showToast(
+            pushRes.sent > 0
+              ? `Holiday added. Sent push alert to ${pushRes.sent} ${pushRes.sent === 1 ? 'device' : 'devices'}.`
+              : 'Holiday added. Calendar updated (no subscribed devices in affected batches yet).',
+          );
+        } catch {
+          showToast('Holiday added. Calendar updated (push alert could not be sent).');
+        }
       }
       setHolidayModalOpen(false);
       await onRefreshData();
@@ -236,8 +248,17 @@ export function OwnerScheduleManager({
         await updateExtraClass(editingExtra.id, payload);
         showToast('Extra class updated.');
       } else {
-        await createExtraClass(payload);
-        showToast('Extra class added. Calendar updated.');
+        const extraId = await createExtraClass(payload);
+        try {
+          const pushRes = await sendPushEvent({kind: 'extra', extraId});
+          showToast(
+            pushRes.sent > 0
+              ? `Extra class added. Sent push alert to ${pushRes.sent} ${pushRes.sent === 1 ? 'device' : 'devices'}.`
+              : 'Extra class added. Calendar updated (no subscribed devices in this batch yet).',
+          );
+        } catch {
+          showToast('Extra class added. Calendar updated (push alert could not be sent).');
+        }
       }
       setExtraModalOpen(false);
       await onRefreshData();
@@ -245,6 +266,24 @@ export function OwnerScheduleManager({
       setExtError(formatReadableError(error));
     } finally {
       setExtBusy(false);
+    }
+  };
+
+  const handleManualPush = async (kind: 'holiday' | 'extra', id: string) => {
+    setPushBusyId(id);
+    try {
+      const res = await sendPushEvent(
+        kind === 'holiday' ? {kind: 'holiday', holidayId: id} : {kind: 'extra', extraId: id},
+      );
+      showToast(
+        res.sent > 0
+          ? `Push sent to ${res.sent} ${res.sent === 1 ? 'device' : 'devices'}.`
+          : 'No subscribed devices found for the affected batches.',
+      );
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Failed to send push.', 'error');
+    } finally {
+      setPushBusyId(null);
     }
   };
 
@@ -377,15 +416,26 @@ export function OwnerScheduleManager({
                       )}
                     </div>
                     <div className="mt-4 space-y-2 border-t border-line pt-3">
-                      <a
-                        href={shareHref}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-[12px] bg-paid-bg px-3 text-[13px] font-semibold text-paid-fg transition hover:opacity-90"
-                      >
-                        <MessageCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                        <span>Share on WhatsApp</span>
-                      </a>
+                      <div className="flex flex-wrap gap-2">
+                        <a
+                          href={shareHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-[12px] bg-paid-bg px-3 text-[13px] font-semibold text-paid-fg transition hover:opacity-90"
+                        >
+                          <MessageCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span>Share on WhatsApp</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => void handleManualPush('holiday', h.id)}
+                          disabled={pushBusyId === h.id}
+                          className="ndf-btn-secondary min-h-[40px] px-3 text-[13px] whitespace-nowrap"
+                        >
+                          <Bell className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>{pushBusyId === h.id ? 'Sending...' : 'Send push'}</span>
+                        </button>
+                      </div>
                       <div className="flex gap-2">
                         <button
                           type="button"
@@ -478,15 +528,26 @@ export function OwnerScheduleManager({
                       )}
                     </div>
                     <div className="mt-4 space-y-2 border-t border-line pt-3">
-                      <a
-                        href={shareHref}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-[12px] bg-paid-bg px-3 text-[13px] font-semibold text-paid-fg transition hover:opacity-90"
-                      >
-                        <MessageCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                        <span>Share on WhatsApp</span>
-                      </a>
+                      <div className="flex flex-wrap gap-2">
+                        <a
+                          href={shareHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-[12px] bg-paid-bg px-3 text-[13px] font-semibold text-paid-fg transition hover:opacity-90"
+                        >
+                          <MessageCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span>Share on WhatsApp</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => void handleManualPush('extra', ex.id)}
+                          disabled={pushBusyId === ex.id}
+                          className="ndf-btn-secondary min-h-[40px] px-3 text-[13px] whitespace-nowrap"
+                        >
+                          <Bell className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>{pushBusyId === ex.id ? 'Sending...' : 'Send push'}</span>
+                        </button>
+                      </div>
                       <div className="flex gap-2">
                         <button
                           type="button"

@@ -41,7 +41,9 @@ import {
   formatRupees,
   formatTimestampIST,
   getFeeReminderInfo,
+  isActionableFeeReminderStage,
 } from '../lib/helpers';
+import {sendPushEvent} from '../lib/webPush';
 import {ConfirmDialog} from './ConfirmDialog';
 
 interface OwnerFeesManagerProps {
@@ -125,21 +127,17 @@ export function OwnerFeesManager({
         amount: fee.baseAmount,
         todayIST,
       });
-      const notifId =
-        info.stage === 'day4' || info.stage === 'day5'
-          ? buildFeeReminderDocId(fee.id, info.stage)
-          : null;
+      const notifId = isActionableFeeReminderStage(info.stage)
+        ? buildFeeReminderDocId(fee.id, info.stage)
+        : null;
       const alreadySent = notifId ? existingNotifIds.has(notifId) : false;
       return {fee, info, notifId, alreadySent};
     });
-    const eligible = items.filter((i) => i.info.stage === 'day4' || i.info.stage === 'day5');
+    const eligible = items.filter((i) => isActionableFeeReminderStage(i.info.stage));
     const unsent = eligible.filter((i) => !i.alreadySent);
+    const stageOrder = ['day5', 'day4', 'day3', 'day2', 'day1', 'last_day', 'upcoming'] as const;
     const sampleStage =
-      eligible.some((i) => i.info.stage === 'day5')
-        ? 'day5'
-        : eligible.some((i) => i.info.stage === 'day4')
-          ? 'day4'
-          : 'upcoming';
+      stageOrder.find((st) => items.some((i) => i.info.stage === st)) ?? 'upcoming';
     return {items, eligible, unsent, sampleStage};
   }, [monthFees, selectedMonth, todayIST, existingNotifIds]);
 
@@ -199,23 +197,42 @@ export function OwnerFeesManager({
   };
 
   const handleSendAllReminders = async () => {
-    if (dueReminderMeta.unsent.length === 0) return;
+    if (counts.due === 0) return;
     setSendingReminders(true);
     try {
-      const entries = dueReminderMeta.unsent
-        .filter((i) => i.notifId)
-        .map((i) => ({
-          id: i.notifId!,
-          userId: i.fee.userId,
-          type: i.info.notificationType,
-          message: i.info.message,
-        }));
-      const result = await sendFeeReminderNotifications(entries, existingNotifIds);
-      showToast(
-        result.sent > 0
-          ? `Sent ${result.sent} fee ${result.sent === 1 ? 'reminder' : 'reminders'} to due families.`
-          : 'All eligible reminders were already sent.',
-      );
+      let inAppSent = 0;
+      if (dueReminderMeta.unsent.length > 0) {
+        const entries = dueReminderMeta.unsent
+          .filter((i) => i.notifId)
+          .map((i) => ({
+            id: i.notifId!,
+            userId: i.fee.userId,
+            type: i.info.notificationType,
+            message: i.info.message,
+          }));
+        const result = await sendFeeReminderNotifications(entries, existingNotifIds);
+        inAppSent = result.sent;
+      }
+
+      let pushSent = 0;
+      let pushError = '';
+      try {
+        const pushRes = await sendPushEvent({kind: 'fee_reminders', month: selectedMonth});
+        pushSent = pushRes.sent;
+      } catch (err) {
+        pushError = err instanceof Error ? err.message : 'Push could not be sent.';
+      }
+
+      const parts: string[] = [];
+      if (inAppSent > 0) parts.push(`${inAppSent} in-app`);
+      if (pushSent > 0) parts.push(`${pushSent} push ${pushSent === 1 ? 'alert' : 'alerts'}`);
+      if (parts.length > 0) {
+        showToast(`Sent fee reminders (${parts.join(' · ')}).`);
+      } else if (pushError) {
+        showToast(pushError, 'error');
+      } else {
+        showToast('Fee reminders checked — no new subscribed devices found for unpaid accounts.');
+      }
       await onRefreshData();
     } catch (error) {
       showToast(formatReadableError(error), 'error');
@@ -231,27 +248,45 @@ export function OwnerFeesManager({
       amount: fee.baseAmount,
       todayIST,
     });
-    if (info.stage !== 'day4' && info.stage !== 'day5') return;
-    const notifId = buildFeeReminderDocId(fee.id, info.stage);
+    const clientName = userMap.get(fee.userId)?.name || 'Client';
     setBusyFeeId(fee.id);
     try {
-      const result = await sendFeeReminderNotifications(
-        [
-          {
-            id: notifId,
-            userId: fee.userId,
-            type: info.notificationType,
-            message: info.message,
-          },
-        ],
-        existingNotifIds,
-      );
-      const clientName = userMap.get(fee.userId)?.name || 'Client';
-      showToast(
-        result.sent > 0
-          ? `Reminder sent to ${clientName}.`
-          : `Reminder was already sent to ${clientName}.`,
-      );
+      let inAppSent = 0;
+      if (isActionableFeeReminderStage(info.stage)) {
+        const notifId = buildFeeReminderDocId(fee.id, info.stage);
+        const result = await sendFeeReminderNotifications(
+          [
+            {
+              id: notifId,
+              userId: fee.userId,
+              type: info.notificationType,
+              message: info.message,
+            },
+          ],
+          existingNotifIds,
+        );
+        inAppSent = result.sent;
+      }
+
+      let pushSent = 0;
+      let pushError = '';
+      try {
+        const pushRes = await sendPushEvent({kind: 'late_fee', feeId: fee.id});
+        pushSent = pushRes.sent;
+      } catch (err) {
+        pushError = err instanceof Error ? err.message : 'Push could not be sent.';
+      }
+
+      if (inAppSent > 0 || pushSent > 0) {
+        const details: string[] = [];
+        if (inAppSent > 0) details.push('in-app');
+        if (pushSent > 0) details.push(`${pushSent} push`);
+        showToast(`Reminder sent to ${clientName} (${details.join(' · ')}).`);
+      } else if (pushError) {
+        showToast(pushError, 'error');
+      } else {
+        showToast(`No push subscription found for ${clientName}.`);
+      }
       await onRefreshData();
     } catch (error) {
       showToast(formatReadableError(error), 'error');
@@ -485,6 +520,27 @@ export function OwnerFeesManager({
                 {counts.due} {counts.due === 1 ? 'family is' : 'families are'} due for{' '}
                 {formatMonthTitle(selectedMonth)}
               </div>
+              {dueReminderMeta.sampleStage === 'last_day' && (
+                <p className="mt-0.5">
+                  Month-end reminder: send notice that{' '}
+                  <strong>{formatMonthTitle(selectedMonth)} fees are due from tomorrow (1st)</strong>.
+                </p>
+              )}
+              {(dueReminderMeta.sampleStage === 'day1' ||
+                dueReminderMeta.sampleStage === 'day2' ||
+                dueReminderMeta.sampleStage === 'day3') && (
+                <p className="mt-0.5">
+                  Due window (1st–3rd):{' '}
+                  <strong>
+                    {dueReminderMeta.sampleStage === 'day3'
+                      ? 'Today (3rd) is the last day without late fee charges'
+                      : dueReminderMeta.sampleStage === 'day2'
+                        ? 'Due tomorrow (3rd is the last day without late fee charges)'
+                        : 'Last day to pay without late fee charges is the 3rd'}
+                  </strong>
+                  .
+                </p>
+              )}
               {dueReminderMeta.sampleStage === 'day4' && (
                 <p className="mt-0.5">
                   Last day was the 3rd. Today (4th), send the reminder that{' '}
@@ -503,9 +559,8 @@ export function OwnerFeesManager({
               )}
               {dueReminderMeta.sampleStage === 'upcoming' && (
                 <p className="mt-0.5 text-muted">
-                  Last day to pay is the <strong>3rd</strong>. On the 4th, a reminder warns that Rs
-                  100/day applies from tomorrow; on the 5th, it notifies that Rs 100/day applies
-                  from today.
+                  Reminders cover the month-end eve, 1st–3rd due window, 4th warning (Rs 100/day
+                  from tomorrow), and 5th+ late fee notice.
                 </p>
               )}
             </div>
@@ -514,11 +569,19 @@ export function OwnerFeesManager({
           <div className="flex flex-wrap gap-2 shrink-0">
             <a
               href={buildWhatsAppShareUrl(
-                dueReminderMeta.sampleStage === 'day4'
-                  ? `Reminder from Neha Dance and Fitness (NDF): Fees for ${formatMonthTitle(selectedMonth)} are due (last day was the 3rd). Late fee charges of Rs 100 per day are applicable from tomorrow (5th). Please clear your payment at the earliest.`
-                  : dueReminderMeta.sampleStage === 'day5'
-                    ? `Reminder from Neha Dance and Fitness (NDF): Fees for ${formatMonthTitle(selectedMonth)} are due. Late fee charges of Rs 100 per day are applicable from ${todayIST === `${selectedMonth}-05` ? 'today (5th of the month)' : 'the 5th of the month'}. Please clear your payment at the earliest.`
-                    : `Reminder from Neha Dance and Fitness (NDF): Monthly fees for ${formatMonthTitle(selectedMonth)} are due by the 3rd of the month. Please clear your payment on time to avoid Rs 100/day late fee charges from the 5th.`,
+                dueReminderMeta.sampleStage === 'last_day'
+                  ? `Reminder from Neha Dance and Fitness (NDF): Monthly fees for ${formatMonthTitle(selectedMonth)} will be due from tomorrow (1st). Last day to pay without late fee charges is the 3rd.`
+                  : dueReminderMeta.sampleStage === 'day3'
+                    ? `Reminder from Neha Dance and Fitness (NDF): Today (3rd) is the last day to pay your ${formatMonthTitle(selectedMonth)} fee without late fee charges. Please pay today.`
+                    : dueReminderMeta.sampleStage === 'day2'
+                      ? `Reminder from Neha Dance and Fitness (NDF): Monthly fees for ${formatMonthTitle(selectedMonth)} are due tomorrow (3rd is the last day without late fee charges).`
+                      : dueReminderMeta.sampleStage === 'day1'
+                        ? `Reminder from Neha Dance and Fitness (NDF): Monthly fees for ${formatMonthTitle(selectedMonth)} are due by the 3rd of the month to avoid Rs 100/day late fee charges from the 5th.`
+                        : dueReminderMeta.sampleStage === 'day4'
+                          ? `Reminder from Neha Dance and Fitness (NDF): Fees for ${formatMonthTitle(selectedMonth)} are due (last day was the 3rd). Late fee charges of Rs 100 per day are applicable from tomorrow (5th). Please clear your payment at the earliest.`
+                          : dueReminderMeta.sampleStage === 'day5'
+                            ? `Reminder from Neha Dance and Fitness (NDF): Fees for ${formatMonthTitle(selectedMonth)} are due. Late fee charges of Rs 100 per day are applicable from ${todayIST === `${selectedMonth}-05` ? 'today (5th of the month)' : 'the 5th of the month'}. Please clear your payment at the earliest.`
+                            : `Reminder from Neha Dance and Fitness (NDF): Monthly fees for ${formatMonthTitle(selectedMonth)} are due by the 3rd of the month. Please clear your payment on time to avoid Rs 100/day late fee charges from the 5th.`,
               )}
               target="_blank"
               rel="noopener noreferrer"
@@ -527,23 +590,17 @@ export function OwnerFeesManager({
               <MessageCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>Share on WhatsApp</span>
             </a>
-            {dueReminderMeta.eligible.length > 0 && (
-              <button
-                type="button"
-                onClick={() => void handleSendAllReminders()}
-                disabled={sendingReminders || dueReminderMeta.unsent.length === 0}
-                className="ndf-btn-primary shrink-0 whitespace-nowrap min-h-[42px] px-4 text-[13px]"
-              >
-                <Bell className="h-4 w-4" aria-hidden="true" />
-                <span>
-                  {sendingReminders
-                    ? 'Sending...'
-                    : dueReminderMeta.unsent.length === 0
-                      ? 'All reminders sent'
-                      : `Send ${dueReminderMeta.sampleStage === 'day5' ? '5th' : '4th'} reminder (${dueReminderMeta.unsent.length})`}
-                </span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => void handleSendAllReminders()}
+              disabled={sendingReminders}
+              className="ndf-btn-primary shrink-0 whitespace-nowrap min-h-[42px] px-4 text-[13px]"
+            >
+              <Bell className="h-4 w-4" aria-hidden="true" />
+              <span>
+                {sendingReminders ? 'Sending...' : `Send fee reminders (${counts.due})`}
+              </span>
+            </button>
           </div>
         </div>
       )}
@@ -597,7 +654,7 @@ export function OwnerFeesManager({
               todayIST,
             });
             const notifId =
-              isDue && (reminderInfo.stage === 'day4' || reminderInfo.stage === 'day5')
+              isDue && isActionableFeeReminderStage(reminderInfo.stage)
                 ? buildFeeReminderDocId(fee.id, reminderInfo.stage)
                 : null;
             const reminderSent = notifId ? existingNotifIds.has(notifId) : false;
@@ -663,7 +720,7 @@ export function OwnerFeesManager({
                     </ul>
                   )}
 
-                  {isDue && (reminderInfo.stage === 'day4' || reminderInfo.stage === 'day5') && (
+                  {isDue && isActionableFeeReminderStage(reminderInfo.stage) && (
                     <div
                       className={`rounded-[12px] px-3 py-2.5 text-[12px] leading-relaxed ${
                         reminderInfo.stage === 'day5'
@@ -704,19 +761,21 @@ export function OwnerFeesManager({
 
                 {isDue && (
                   <div className="flex flex-wrap gap-2 border-t border-line pt-4">
-                    {(reminderInfo.stage === 'day4' || reminderInfo.stage === 'day5') && (
-                      <button
-                        type="button"
-                        onClick={() => void handleSendSingleReminder(fee)}
-                        disabled={isBusy || reminderSent || sendingReminders}
-                        className="ndf-btn-secondary flex-1 min-h-[42px] px-3 text-[13px]"
-                      >
-                        <Bell className="h-4 w-4 shrink-0" aria-hidden="true" />
-                        <span>
-                          {reminderSent ? 'Reminder sent' : isBusy ? 'Sending...' : 'Send reminder'}
-                        </span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleSendSingleReminder(fee)}
+                      disabled={isBusy || sendingReminders}
+                      className="ndf-btn-secondary flex-1 min-h-[42px] px-3 text-[13px]"
+                    >
+                      <Bell className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>
+                        {isBusy
+                          ? 'Sending...'
+                          : reminderSent
+                            ? 'Send push again'
+                            : 'Send reminder'}
+                      </span>
+                    </button>
                     {whatsappHref && (
                       <a
                         href={whatsappHref}

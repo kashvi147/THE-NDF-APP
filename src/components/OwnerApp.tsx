@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Database,
   FileText,
+  HelpCircle,
   Home,
   Layers,
   Link2,
@@ -18,15 +19,17 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Settings,
   Trash2,
   UserPlus,
   Users,
   Wallet,
   X,
 } from 'lucide-react';
-import {useMemo, useState} from 'react';
+import {useEffect, useMemo, useState} from 'react';
 import type {
   AnnouncementRecord,
+  AppSettings,
   BatchGroup,
   BatchRecord,
   BatchSchedule,
@@ -44,6 +47,7 @@ import type {
 import {buildDaySessions, getCurrentSchedule, getNowIST} from '../lib/calendar';
 import {
   DEFAULT_RULES_TEXT,
+  DEFAULT_SETTINGS,
   DEFAULT_TERMS_TEXT,
   DEFAULT_TEST_LAUNCH_DATE,
 } from '../lib/constants';
@@ -53,19 +57,23 @@ import {
   addStudentForExistingClient,
   approveUser,
   backdateBatchSchedulesStart,
+  createApprovalNotification,
   createBatch,
   linkStandaloneStudentToUser,
   loadStartingBatches,
+  markWelcomeShown,
   rejectUser,
   removeStandaloneInviteEntry,
   repairStandaloneInviteDocs,
   saveContentDoc,
+  saveOwnerWhatsApp,
   seedStartingData,
   softRemoveStudent,
   updateBatch,
   updateStandaloneStudent,
   updateStudent,
 } from '../lib/firestoreApi';
+import {sendPushEvent} from '../lib/webPush';
 import {formatReadableError} from '../lib/firebase';
 import {
   buildInvitePhoneKey,
@@ -81,11 +89,14 @@ import {
   formatTimestampIST,
   relationLabel,
 } from '../lib/helpers';
+import {useOwnerAutoPush} from '../lib/useOwnerAutoPush';
 import {BatchEditModal} from './BatchEditModal';
 import {ConfirmDialog} from './ConfirmDialog';
+import {GuidedTour, type TourStep} from './GuidedTour';
 import {OwnerFeesManager} from './OwnerFeesManager';
 import {OwnerNotificationsManager} from './OwnerNotificationsManager';
 import {OwnerScheduleManager, type ScheduleSubTab} from './OwnerScheduleManager';
+import {PushNotificationsCard} from './PushNotificationsCard';
 import {PWAInstallButton} from './PWAInstallButton';
 import {
   StandaloneStudentModal,
@@ -105,7 +116,10 @@ interface OwnerAppProps {
   notifications: NotificationRecord[];
   rules: ContentDoc | null;
   terms: ContentDoc | null;
+  settings?: AppSettings;
+  onSettingsUpdated?: (next: AppSettings) => void;
   onRefreshData: () => Promise<void>;
+  onUserUpdated?: (patch: Partial<UserProfile>) => void;
   onSignOut: () => void;
   showToast: (text: string, tone?: 'success' | 'error') => void;
 }
@@ -122,12 +136,19 @@ export function OwnerApp({
   notifications,
   rules,
   terms,
+  settings,
+  onSettingsUpdated,
   onRefreshData,
+  onUserUpdated,
   onSignOut,
   showToast,
 }: OwnerAppProps) {
   const [tab, setTab] = useState<OwnerTab>('home');
   const [moreView, setMoreView] = useState<OwnerMoreView>('menu');
+  const [tourOpen, setTourOpen] = useState(false);
+  const [waNumberInput, setWaNumberInput] = useState(settings?.ownerWhatsApp || '');
+  const [waError, setWaError] = useState<string | null>(null);
+  const [waBusy, setWaBusy] = useState(false);
   const [approvalFilter, setApprovalFilter] = useState<'pending' | 'rejected' | 'approved'>(
     'pending',
   );
@@ -171,6 +192,185 @@ export function OwnerApp({
   const [backdatingBatches, setBackdatingBatches] = useState(false);
   const [scheduleInitTab, setScheduleInitTab] = useState<ScheduleSubTab>('calendar');
   const [scheduleOpenAction, setScheduleOpenAction] = useState<'holiday' | 'extra' | null>(null);
+
+  useOwnerAutoPush({
+    ownerUid: user.uid,
+    batches,
+    holidays,
+    extraClasses,
+    announcements,
+    fees,
+    notifications,
+    onRefreshData,
+    showToast,
+  });
+
+  useEffect(() => {
+    const openFromPath = (rawUrl: string) => {
+      try {
+        const parsed = new URL(rawUrl, window.location.origin);
+        if (parsed.searchParams.get('open') === 'fees') {
+          setTab('more');
+          setMoreView('fees');
+          return true;
+        }
+      } catch {
+        // Ignore malformed URL
+      }
+      return false;
+    };
+
+    if (openFromPath(window.location.href)) {
+      const cleanUrl = `${window.location.pathname}${window.location.hash}`;
+      window.history.replaceState({}, '', cleanUrl);
+    }
+
+    if (!('serviceWorker' in navigator)) return;
+    const handleSwMessage = (event: MessageEvent) => {
+      const data = event.data as {type?: string; url?: string} | undefined;
+      if (data?.type === 'ndf-navigate' && typeof data.url === 'string') {
+        openFromPath(data.url);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    };
+  }, []);
+
+  useEffect(() => {
+    setWaNumberInput(settings?.ownerWhatsApp || '');
+  }, [settings?.ownerWhatsApp]);
+
+  const handleSaveWhatsAppSettings = async () => {
+    setWaError(null);
+    const cleaned = waNumberInput.trim();
+    if (cleaned !== '' && !/^91\d{10}$/.test(cleaned)) {
+      setWaError('Use the format 91XXXXXXXXXX (12 digits, no + or spaces).');
+      return;
+    }
+    setWaBusy(true);
+    try {
+      const saved = await saveOwnerWhatsApp(cleaned, settings ?? DEFAULT_SETTINGS);
+      onSettingsUpdated?.(saved);
+      showToast(
+        cleaned
+          ? 'Owner WhatsApp number saved.'
+          : 'Owner WhatsApp number cleared.',
+      );
+    } catch (error) {
+      setWaError(formatReadableError(error));
+    } finally {
+      setWaBusy(false);
+    }
+  };
+
+  const ownerTourStorageKey = `ndf_tour_seen_owner_${user.uid}`;
+
+  useEffect(() => {
+    if (tab !== 'home') return;
+    if (user.welcomeShown) return;
+    try {
+      if (window.localStorage.getItem(ownerTourStorageKey) === '1') return;
+    } catch {
+      // Ignore storage access errors
+    }
+    const timer = window.setTimeout(() => {
+      setTourOpen(true);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [tab, user.welcomeShown, ownerTourStorageKey]);
+
+  const completeOwnerTour = async () => {
+    setTourOpen(false);
+    setTab('home');
+    setMoreView('menu');
+    try {
+      window.localStorage.setItem(ownerTourStorageKey, '1');
+    } catch {
+      // Ignore storage errors
+    }
+    if (!user.welcomeShown) {
+      onUserUpdated?.({welcomeShown: true});
+      try {
+        await markWelcomeShown(user.uid);
+      } catch {
+        // Non-critical UI flag
+      }
+    }
+  };
+
+  const replayOwnerTour = () => {
+    setTab('home');
+    setMoreView('menu');
+    setTourOpen(true);
+  };
+
+  const ownerTourSteps = useMemo<TourStep[]>(
+    () => [
+      {
+        id: 'approvals',
+        target: 'owner-approvals',
+        title: 'Approvals',
+        description: 'Review and approve new client registrations right here.',
+        onEnter: () => {
+          setTab('home');
+          setMoreView('menu');
+        },
+      },
+      {
+        id: 'students',
+        target: 'owner-students',
+        title: 'Students',
+        description: 'View, add, edit, or link students across all batches.',
+        onEnter: () => {
+          setTab('home');
+          setMoreView('menu');
+        },
+      },
+      {
+        id: 'mark-holiday',
+        target: 'owner-mark-holiday',
+        title: 'Mark holiday',
+        description: 'Declare a studio or batch holiday and notify affected families.',
+        onEnter: () => {
+          setTab('home');
+          setMoreView('menu');
+        },
+      },
+      {
+        id: 'add-extra',
+        target: 'owner-add-extra',
+        title: 'Add extra class',
+        description: 'Schedule a make-up or extra class with an instant alert.',
+        onEnter: () => {
+          setTab('home');
+          setMoreView('menu');
+        },
+      },
+      {
+        id: 'batches',
+        target: 'owner-more-batches',
+        title: 'Batches',
+        description: 'Manage batch fees, status, and weekly timetables here.',
+        onEnter: () => {
+          setTab('more');
+          setMoreView('menu');
+        },
+      },
+      {
+        id: 'fees',
+        target: 'owner-more-fees',
+        title: 'Fees',
+        description: 'Approve payments, track late fees, and send reminders.',
+        onEnter: () => {
+          setTab('more');
+          setMoreView('menu');
+        },
+      },
+    ],
+    [],
+  );
 
   const clientUsers = useMemo(() => allUsers.filter((u) => u.role === 'client'), [allUsers]);
   const approvedClients = useMemo(
@@ -433,7 +633,23 @@ export function OwnerApp({
     setApprovingUid(target.uid);
     try {
       await approveUser(target.uid);
-      showToast(`${target.name} approved.`);
+      try {
+        await createApprovalNotification(target.uid, target.name);
+      } catch {
+        // Non-fatal if approval notice write fails
+      }
+      let pushCount = 0;
+      try {
+        const pushRes = await sendPushEvent({kind: 'approval', clientUid: target.uid});
+        pushCount = pushRes.sent;
+      } catch {
+        // Non-fatal if push cannot be delivered
+      }
+      showToast(
+        pushCount > 0
+          ? `${target.name} approved. Confirmation push sent to ${pushCount} ${pushCount === 1 ? 'device' : 'devices'}.`
+          : `${target.name} approved. In-app confirmation notice saved.`,
+      );
       await onRefreshData();
     } catch (error) {
       showToast(formatReadableError(error), 'error');
@@ -778,6 +994,18 @@ export function OwnerApp({
               <FileText className="h-4 w-4" aria-hidden="true" />
               <span>Rules and terms</span>
             </button>
+            <button
+              type="button"
+              onClick={() => openMoreSubView('settings')}
+              className={`flex min-h-[44px] w-full items-center gap-3 rounded-[12px] px-3.5 text-[14px] font-medium transition ${
+                tab === 'more' && moreView === 'settings'
+                  ? 'bg-plum-soft/70 text-plum'
+                  : 'text-muted hover:bg-canvas hover:text-ink'
+              }`}
+            >
+              <Settings className="h-4 w-4" aria-hidden="true" />
+              <span>Settings</span>
+            </button>
           </div>
         </div>
 
@@ -886,6 +1114,7 @@ export function OwnerApp({
             <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-4">
               <button
                 type="button"
+                data-tour="owner-approvals"
                 onClick={() => {
                   setApprovalFilter('pending');
                   setTab('approvals');
@@ -899,6 +1128,7 @@ export function OwnerApp({
               </button>
               <button
                 type="button"
+                data-tour="owner-students"
                 onClick={() => setTab('students')}
                 className="ndf-card p-4 text-left transition hover:border-plum/40"
               >
@@ -941,6 +1171,7 @@ export function OwnerApp({
             <div className="grid gap-3.5 sm:grid-cols-2">
               <button
                 type="button"
+                data-tour="owner-mark-holiday"
                 onClick={() => {
                   setScheduleInitTab('holidays');
                   setScheduleOpenAction('holiday');
@@ -953,6 +1184,7 @@ export function OwnerApp({
               </button>
               <button
                 type="button"
+                data-tour="owner-add-extra"
                 onClick={() => {
                   setScheduleInitTab('extra');
                   setScheduleOpenAction('extra');
@@ -1126,6 +1358,8 @@ export function OwnerApp({
                 </li>
               </ul>
             </div>
+
+            <PushNotificationsCard uid={user.uid} role="owner" showToast={showToast} />
 
             <PWAInstallButton variant="card" />
           </div>
@@ -1554,6 +1788,14 @@ export function OwnerApp({
                     sub: 'Edit and publish new versions',
                     icon: FileText,
                   },
+                  {
+                    id: 'settings',
+                    label: 'Settings',
+                    sub: settings?.ownerWhatsApp
+                      ? `WhatsApp: ${settings.ownerWhatsApp}`
+                      : 'Set owner WhatsApp number for Help',
+                    icon: Settings,
+                  },
                 ] as const
               ).map((item) => {
                 const Icon = item.icon;
@@ -1561,6 +1803,13 @@ export function OwnerApp({
                   <button
                     key={item.id}
                     type="button"
+                    data-tour={
+                      item.id === 'batches'
+                        ? 'owner-more-batches'
+                        : item.id === 'fees'
+                          ? 'owner-more-fees'
+                          : undefined
+                    }
                     onClick={() => openMoreSubView(item.id)}
                     className="flex min-h-[64px] w-full items-center justify-between px-5 text-left transition hover:bg-canvas"
                   >
@@ -1577,6 +1826,24 @@ export function OwnerApp({
                   </button>
                 );
               })}
+              <button
+                type="button"
+                onClick={replayOwnerTour}
+                className="flex min-h-[64px] w-full items-center justify-between px-5 text-left transition hover:bg-canvas"
+              >
+                <div className="flex items-center gap-3.5">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-plum-soft text-plum">
+                    <HelpCircle className="h-5 w-5" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <div className="text-[15px] font-semibold text-ink">Replay tour</div>
+                    <div className="text-[13px] text-muted">
+                      Walk through owner tools again
+                    </div>
+                  </div>
+                </div>
+                <ChevronRight className="h-5 w-5 text-muted" aria-hidden="true" />
+              </button>
             </div>
 
             <PWAInstallButton variant="card" />
@@ -1738,13 +2005,17 @@ export function OwnerApp({
         )}
 
         {tab === 'more' && moreView === 'notifications' && (
-          <OwnerNotificationsManager
-            batches={batches}
-            announcements={announcements}
-            onBack={() => setMoreView('menu')}
-            onRefreshData={onRefreshData}
-            showToast={showToast}
-          />
+          <div className="space-y-5">
+            <PushNotificationsCard uid={user.uid} role="owner" showToast={showToast} />
+            <OwnerNotificationsManager
+              ownerUid={user.uid}
+              batches={batches}
+              announcements={announcements}
+              onBack={() => setMoreView('menu')}
+              onRefreshData={onRefreshData}
+              showToast={showToast}
+            />
+          </div>
         )}
 
         {tab === 'more' && moreView === 'fees' && (
@@ -1840,6 +2111,95 @@ export function OwnerApp({
                     : `Save new version (v${(editingDoc === 'rules' ? rules?.version ?? 0 : terms?.version ?? 0) + 1})`}
                 </span>
               </button>
+            </div>
+          </div>
+        )}
+
+        {tab === 'more' && moreView === 'settings' && (
+          <div className="space-y-5">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setMoreView('menu')}
+                aria-label="Back to More"
+                className="flex min-h-[44px] min-w-[44px] -ml-2 items-center justify-center rounded-full text-muted hover:bg-plum-soft hover:text-ink lg:hidden"
+              >
+                <ArrowLeft className="h-5 w-5" />
+              </button>
+              <div>
+                <h1 className="text-[24px] font-bold tracking-tight text-ink">Settings</h1>
+                <p className="text-[13px] text-muted">
+                  Manage your WhatsApp contact for the Help button
+                </p>
+              </div>
+            </div>
+
+            <div className="ndf-card space-y-4 p-5 sm:p-6">
+              <div>
+                <label
+                  htmlFor="owner-whatsapp-input"
+                  className="mb-1.5 block text-[15px] font-semibold text-ink"
+                >
+                  Owner WhatsApp number
+                </label>
+                <p className="mb-3 text-[13px] leading-relaxed text-muted">
+                  Used by the &ldquo;Ask the owner on WhatsApp&rdquo; button in Help. Enter 12
+                  digits with country code and no + or spaces, like{' '}
+                  <span className="font-semibold text-ink tabular-nums">919876543210</span>.
+                </p>
+                <input
+                  id="owner-whatsapp-input"
+                  type="tel"
+                  inputMode="numeric"
+                  maxLength={12}
+                  placeholder="91XXXXXXXXXX"
+                  value={waNumberInput}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D/g, '').slice(0, 12);
+                    setWaNumberInput(digits);
+                    if (waError) setWaError(null);
+                  }}
+                  className="ndf-input tabular-nums"
+                />
+                {waError && (
+                  <p className="mt-2 text-[13px] font-medium text-late-fg">{waError}</p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  onClick={() => void handleSaveWhatsAppSettings()}
+                  disabled={waBusy}
+                  className="ndf-btn-primary"
+                >
+                  <Check className="h-4 w-4" aria-hidden="true" />
+                  <span>{waBusy ? 'Saving...' : 'Save WhatsApp number'}</span>
+                </button>
+                {/^91\d{10}$/.test(waNumberInput.trim()) && (
+                  <a
+                    href={`https://wa.me/${waNumberInput.trim()}?text=${encodeURIComponent('Hi, testing the NDF Help WhatsApp link.')}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[14px] bg-paid-bg px-4 text-[14px] font-semibold text-paid-fg transition hover:opacity-90"
+                  >
+                    <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                    <span>Test link</span>
+                  </a>
+                )}
+              </div>
+            </div>
+
+            <PushNotificationsCard uid={user.uid} role="owner" showToast={showToast} />
+
+            <div className="ndf-card space-y-2 p-5">
+              <h2 className="text-[16px] font-semibold text-ink">Current studio defaults</h2>
+              <p className="text-[14px] text-muted tabular-nums">
+                Late fee: ₹{(settings ?? DEFAULT_SETTINGS).lateFeePerDay}/day from day{' '}
+                {(settings ?? DEFAULT_SETTINGS).lateStartDay} to{' '}
+                {(settings ?? DEFAULT_SETTINGS).lateEndDay} · Class reminder:{' '}
+                {(settings ?? DEFAULT_SETTINGS).reminderMinutes} minutes before class.
+              </p>
             </div>
           </div>
         )}
@@ -2076,6 +2436,13 @@ export function OwnerApp({
           setBatchModalOpen(false);
           setEditingBatch(null);
         }}
+      />
+
+      <GuidedTour
+        open={tourOpen}
+        steps={ownerTourSteps}
+        onFinish={() => void completeOwnerTour()}
+        onSkip={() => void completeOwnerTour()}
       />
     </div>
   );

@@ -19,9 +19,12 @@ import {
 } from '../lib/firestoreApi';
 import {formatReadableError} from '../lib/firebase';
 import {formatTime12h} from '../lib/helpers';
+import {markAnnouncementAutoPushSent} from '../lib/useOwnerAutoPush';
+import {sendPushEvent} from '../lib/webPush';
 import {ConfirmDialog} from './ConfirmDialog';
 
 interface OwnerNotificationsManagerProps {
+  ownerUid: string;
   batches: BatchRecord[];
   announcements: AnnouncementRecord[];
   onBack: () => void;
@@ -30,6 +33,7 @@ interface OwnerNotificationsManagerProps {
 }
 
 export function OwnerNotificationsManager({
+  ownerUid,
   batches,
   announcements,
   onBack,
@@ -47,6 +51,7 @@ export function OwnerNotificationsManager({
   const [schedTime, setSchedTime] = useState('09:00');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pushBusyId, setPushBusyId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<AnnouncementRecord | null>(null);
 
   const batchMap = useMemo(() => new Map(batches.map((b) => [b.id, b])), [batches]);
@@ -132,14 +137,40 @@ export function OwnerNotificationsManager({
       };
       if (editing) {
         await updateAnnouncement(editing.id, payload);
-        showToast('Event notification updated.');
+        if (sendMode === 'now') {
+          try {
+            const pushRes = await sendPushEvent({kind: 'announcement', announcementId: editing.id});
+            markAnnouncementAutoPushSent(ownerUid, editing.id);
+            showToast(
+              pushRes.sent > 0
+                ? `Updated and sent push alert to ${pushRes.sent} ${pushRes.sent === 1 ? 'device' : 'devices'}.`
+                : 'Event notification updated (no subscribed devices yet).',
+            );
+          } catch {
+            showToast('Event notification updated (push alert could not be sent).');
+          }
+        } else {
+          showToast('Event notification updated.');
+        }
       } else {
-        await createAnnouncement(payload);
-        showToast(
-          sendMode === 'now'
-            ? 'Notification published to clients.'
-            : `Scheduled for ${formatDateLong(finalDate)} at ${formatTime12h(finalTime)}.`,
-        );
+        const announcementId = await createAnnouncement(payload);
+        if (sendMode === 'now') {
+          try {
+            const pushRes = await sendPushEvent({kind: 'announcement', announcementId});
+            markAnnouncementAutoPushSent(ownerUid, announcementId);
+            showToast(
+              pushRes.sent > 0
+                ? `Published and sent push alert to ${pushRes.sent} ${pushRes.sent === 1 ? 'device' : 'devices'}.`
+                : 'Notification published (no subscribed devices yet).',
+            );
+          } catch {
+            showToast('Notification published (push alert could not be sent).');
+          }
+        } else {
+          showToast(
+            `Scheduled for ${formatDateLong(finalDate)} at ${formatTime12h(finalTime)} IST. Push will send automatically if this app is open at that time, or tap Send push anytime.`,
+          );
+        }
       }
       setModalOpen(false);
       await onRefreshData();
@@ -187,6 +218,23 @@ export function OwnerNotificationsManager({
     }
   };
 
+  const handleSendPush = async (item: AnnouncementRecord) => {
+    setPushBusyId(item.id);
+    try {
+      const res = await sendPushEvent({kind: 'announcement', announcementId: item.id});
+      markAnnouncementAutoPushSent(ownerUid, item.id);
+      showToast(
+        res.sent > 0
+          ? `Push sent to ${res.sent} ${res.sent === 1 ? 'device' : 'devices'}.`
+          : 'No subscribed devices found for the selected audience.',
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to send push notification.', 'error');
+    } finally {
+      setPushBusyId(null);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -219,8 +267,9 @@ export function OwnerNotificationsManager({
       </div>
 
       <p className="rounded-[14px] border border-line bg-surface px-4 py-3 text-[13px] leading-relaxed text-muted">
-        Messages appear inside the app for matching approved clients starting at your chosen India
-        time (IST). Phone push alerts arrive in Stage 5.
+        Publishing right away sends an instant phone push alert to matching approved clients.
+        Scheduled events send automatically at the chosen India time (IST) while the owner app is
+        open, and you can tap <strong>Send push</strong> on any card anytime.
       </p>
 
       {announcements.length === 0 ? (
@@ -285,6 +334,17 @@ export function OwnerNotificationsManager({
                 </div>
 
                 <div className="mt-4 flex flex-wrap gap-2 border-t border-line pt-3">
+                  {!isCancelled && (
+                    <button
+                      type="button"
+                      onClick={() => void handleSendPush(item)}
+                      disabled={pushBusyId === item.id || busy}
+                      className="ndf-btn-primary min-h-[40px] px-3 text-[13px]"
+                    >
+                      <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{pushBusyId === item.id ? 'Sending...' : 'Send push'}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => openEdit(item)}

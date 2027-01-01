@@ -1,4 +1,4 @@
-import {ArrowLeft, ArrowRight, Check, FileText, RefreshCw, Shield} from 'lucide-react';
+import {ArrowLeft, ArrowRight, Bell, Check, CheckCircle2, FileText, RefreshCw, Shield} from 'lucide-react';
 import {useEffect, useState} from 'react';
 import type {BatchRecord, ContentDoc, Relation, StudentRecord, UserProfile} from '../types';
 import {DEFAULT_TERMS_TEXT, RELATION_OPTIONS} from '../lib/constants';
@@ -10,6 +10,12 @@ import {
   resubmitRegistration,
   submitRegistration,
 } from '../lib/firestoreApi';
+import {
+  enableWebPush,
+  getActivePushSubscription,
+  getNotificationPermission,
+  isWebPushSupported,
+} from '../lib/webPush';
 import {BatchPicker} from './BatchPicker';
 import {BirthdayInput} from './BirthdayInput';
 import {OwnerSetupGuideModal} from './OwnerSetupGuideModal';
@@ -75,6 +81,44 @@ export function RegistrationWizard({
   const [submitting, setSubmitting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+
+  // Optional notification permission opt-in (Step 1)
+  const pushSupported = isWebPushSupported();
+  const [pushPermission, setPushPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    getNotificationPermission(),
+  );
+  const [pushEnabled, setPushEnabled] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushError, setPushError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!pushSupported) return;
+    let cancelled = false;
+    void getActivePushSubscription().then((sub) => {
+      if (cancelled) return;
+      const perm = getNotificationPermission();
+      setPushPermission(perm);
+      setPushEnabled(Boolean(sub) && perm === 'granted');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pushSupported]);
+
+  const handleEnablePush = async () => {
+    setPushError(null);
+    setPushBusy(true);
+    try {
+      await enableWebPush(uid);
+      setPushPermission(getNotificationPermission());
+      setPushEnabled(true);
+    } catch (error) {
+      setPushPermission(getNotificationPermission());
+      setPushError(formatReadableError(error));
+    } finally {
+      setPushBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (relationManuallyChanged) return;
@@ -284,6 +328,61 @@ export function RegistrationWizard({
                 onPhoneChange={setPhone}
                 error={errors.phone}
               />
+
+              <div className="rounded-[14px] border border-line bg-plum-soft/45 p-4">
+                <div className="flex items-start gap-3">
+                  <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-surface text-plum">
+                    {pushEnabled ? (
+                      <CheckCircle2 className="h-4.5 w-4.5 text-paid-fg" aria-hidden="true" />
+                    ) : (
+                      <Bell className="h-4.5 w-4.5" aria-hidden="true" />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[14px] font-semibold text-ink">
+                      {pushEnabled ? "You're all set for class alerts!" : 'Never miss a class!'}
+                    </div>
+                    <p className="mt-0.5 text-[13px] leading-snug text-muted">
+                      {pushEnabled
+                        ? 'Notifications are on — we will send you timely class reminders, approval alerts, holidays, and fee updates.'
+                        : "Turn on notifications to get 30-min class reminders so you don't miss out on a single session — plus instant approval, holiday, extra class, and fee updates."}
+                    </p>
+
+                    {!pushEnabled && pushSupported && pushPermission !== 'denied' && (
+                      <div className="mt-3 flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => void handleEnablePush()}
+                          disabled={pushBusy}
+                          className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-[10px] bg-plum px-3.5 text-[13px] font-semibold text-white transition hover:bg-plum/90 disabled:opacity-60"
+                        >
+                          <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{pushBusy ? 'Enabling...' : 'Turn on class reminders'}</span>
+                        </button>
+                        <span className="text-[12px] text-muted">
+                          Optional — you can change this anytime in Settings
+                        </span>
+                      </div>
+                    )}
+
+                    {!pushEnabled && pushSupported && pushPermission === 'denied' && (
+                      <p className="mt-2 text-[12px] text-muted">
+                        Notifications are blocked in your browser settings. You can still continue registering.
+                      </p>
+                    )}
+
+                    {!pushEnabled && !pushSupported && (
+                      <p className="mt-2 text-[12px] text-muted">
+                        Push notifications are not supported on this browser. You can still continue registering.
+                      </p>
+                    )}
+
+                    {pushError && (
+                      <p className="mt-2 text-[12px] font-medium text-late-fg">{pushError}</p>
+                    )}
+                  </div>
+                </div>
+              </div>
 
               {submitError && (
                 <p className="rounded-[12px] bg-late-bg px-3.5 py-2.5 text-[13px] font-medium text-late-fg">

@@ -12,7 +12,12 @@ import type {FeeMethod, FeeRecord, NotificationRecord} from '../types';
 import {formatDateShort, formatMonthTitle, getNowIST} from '../lib/calendar';
 import {formatReadableError} from '../lib/firebase';
 import {markFeePaidByClient, markNotificationRead} from '../lib/firestoreApi';
-import {formatRupees, formatTimestampIST, getFeeReminderInfo} from '../lib/helpers';
+import {
+  formatRupees,
+  formatTimestampIST,
+  getFeeReminderInfo,
+  isActionableFeeReminderStage,
+} from '../lib/helpers';
 import {ConfirmDialog} from './ConfirmDialog';
 
 interface ClientFeesViewProps {
@@ -243,7 +248,7 @@ export function ClientFeesView({
                   </ul>
                 )}
 
-                {isDue && (reminder.stage === 'day4' || reminder.stage === 'day5') && (
+                {isDue && isActionableFeeReminderStage(reminder.stage) && (
                   <div
                     className={`flex items-start gap-2.5 rounded-[12px] px-3.5 py-3 text-[13px] leading-relaxed ${
                       reminder.stage === 'day5'
@@ -251,7 +256,11 @@ export function ClientFeesView({
                         : 'bg-pending-bg text-pending-fg'
                     }`}
                   >
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                    {reminder.stage === 'day4' || reminder.stage === 'day5' ? (
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Bell className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                    )}
                     <span className="font-medium">{reminder.message}</span>
                   </div>
                 )}

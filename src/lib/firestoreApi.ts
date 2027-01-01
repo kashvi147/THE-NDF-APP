@@ -16,6 +16,7 @@ import {
 import type {
   AnnouncementRecord,
   AnnouncementStatus,
+  AppSettings,
   BatchGroup,
   BatchRecord,
   BatchSchedule,
@@ -1127,7 +1128,7 @@ export async function createHoliday(data: {
   allBatches: boolean;
   batchIds: string[];
   note?: string;
-}): Promise<void> {
+}): Promise<string> {
   const path = 'holidays';
   try {
     const ref = doc(collection(db, path));
@@ -1142,6 +1143,7 @@ export async function createHoliday(data: {
       payload.note = cleanNote;
     }
     await setDoc(ref, payload);
+    return ref.id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -1202,7 +1204,7 @@ export async function createExtraClass(data: {
   start: string;
   end: string;
   note?: string;
-}): Promise<void> {
+}): Promise<string> {
   const path = 'extraClasses';
   try {
     const ref = doc(collection(db, path));
@@ -1218,6 +1220,7 @@ export async function createExtraClass(data: {
       payload.note = cleanNote;
     }
     await setDoc(ref, payload);
+    return ref.id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -1281,7 +1284,7 @@ export async function createAnnouncement(data: {
   scheduledDate: string;
   scheduledTime: string;
   status: AnnouncementStatus;
-}): Promise<void> {
+}): Promise<string> {
   const path = 'announcements';
   try {
     const ref = doc(collection(db, path));
@@ -1298,6 +1301,7 @@ export async function createAnnouncement(data: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    return ref.id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -1594,6 +1598,29 @@ export async function sendFeeReminderNotifications(
   }
 }
 
+export async function createApprovalNotification(
+  clientUid: string,
+  clientName: string,
+): Promise<void> {
+  const notifId = `approval_${clientUid}`;
+  const path = `notifications/${notifId}`;
+  const first = clientName.trim().split(/\s+/)[0] || '';
+  const message = first
+    ? `Welcome to Neha Dance and Fitness, ${first}! Your registration has been approved. You can now view your class calendar, fees, and studio updates.`
+    : 'Welcome to Neha Dance and Fitness! Your registration has been approved. You can now view your class calendar, fees, and studio updates.';
+  try {
+    await setDoc(doc(db, 'notifications', notifId), {
+      userId: clientUid,
+      type: 'approval',
+      message: message.slice(0, 500),
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
 export async function markNotificationRead(notificationId: string): Promise<void> {
   const path = `notifications/${notificationId}`;
   try {
@@ -1603,4 +1630,56 @@ export async function markNotificationRead(notificationId: string): Promise<void
   }
 }
 
+export async function fetchAppSettings(): Promise<AppSettings> {
+  const path = 'settings/app';
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'app'));
+    if (!snap.exists()) {
+      return {...DEFAULT_SETTINGS};
+    }
+    const data = snap.data() as Partial<AppSettings>;
+    return {
+      lateFeePerDay:
+        typeof data.lateFeePerDay === 'number'
+          ? data.lateFeePerDay
+          : DEFAULT_SETTINGS.lateFeePerDay,
+      lateStartDay:
+        typeof data.lateStartDay === 'number' ? data.lateStartDay : DEFAULT_SETTINGS.lateStartDay,
+      lateEndDay:
+        typeof data.lateEndDay === 'number' ? data.lateEndDay : DEFAULT_SETTINGS.lateEndDay,
+      reminderMinutes:
+        typeof data.reminderMinutes === 'number'
+          ? data.reminderMinutes
+          : DEFAULT_SETTINGS.reminderMinutes,
+      ownerWhatsApp: typeof data.ownerWhatsApp === 'string' ? data.ownerWhatsApp : '',
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
 
+export async function saveOwnerWhatsApp(
+  ownerWhatsApp: string,
+  currentSettings: AppSettings,
+): Promise<AppSettings> {
+  const cleaned = ownerWhatsApp.trim();
+  if (cleaned !== '' && !/^91\d{10}$/.test(cleaned)) {
+    throw new Error('Please enter the WhatsApp number in the format 91XXXXXXXXXX (12 digits).');
+  }
+  const next: AppSettings = {
+    lateFeePerDay: Math.round(currentSettings.lateFeePerDay ?? DEFAULT_SETTINGS.lateFeePerDay),
+    lateStartDay: Math.round(currentSettings.lateStartDay ?? DEFAULT_SETTINGS.lateStartDay),
+    lateEndDay: Math.round(currentSettings.lateEndDay ?? DEFAULT_SETTINGS.lateEndDay),
+    reminderMinutes: Math.round(
+      currentSettings.reminderMinutes ?? DEFAULT_SETTINGS.reminderMinutes,
+    ),
+    ownerWhatsApp: cleaned,
+  };
+  const path = 'settings/app';
+  try {
+    await setDoc(doc(db, 'settings', 'app'), next);
+    return next;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}

@@ -102,13 +102,24 @@
     },
     "Device": {
       "title": "Device",
-      "description": "Web push notification token registered by a user device.",
+      "description": "Web Push notification subscription registered by a user device.",
       "type": "object",
       "properties": {
-        "fcmToken": {
+        "endpoint": {
           "type": "string",
-          "minLength": 1,
-          "maxLength": 512
+          "pattern": "^https://.+",
+          "minLength": 10,
+          "maxLength": 2048
+        },
+        "p256dh": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 256
+        },
+        "auth": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128
         },
         "platform": {
           "type": "string",
@@ -119,7 +130,7 @@
           "format": "date-time"
         }
       },
-      "required": ["fcmToken", "platform", "updatedAt"]
+      "required": ["endpoint", "p256dh", "auth", "platform", "updatedAt"]
     },
     "Student": {
       "title": "Student",
@@ -386,6 +397,12 @@
         },
         "reminderMinutes": {
           "type": "integer"
+        },
+        "ownerWhatsApp": {
+          "type": "string",
+          "pattern": "^$|^91[0-9]{10}$",
+          "maxLength": 12,
+          "description": "Studio owner WhatsApp number in 91XXXXXXXXXX format for Help escalation."
         }
       },
       "required": ["lateFeePerDay", "lateStartDay", "lateEndDay", "reminderMinutes"]

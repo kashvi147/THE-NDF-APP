@@ -228,7 +228,16 @@ export function buildExtraClassShareMessage(params: {
   return lines.join('\n');
 }
 
-export type FeeReminderStage = 'upcoming' | 'day4' | 'day5';
+export type FeeReminderStage =
+  | 'upcoming'
+  | 'last_day'
+  | 'day1'
+  | 'day2'
+  | 'day3'
+  | 'day4'
+  | 'day5';
+
+export type ActionableFeeReminderStage = Exclude<FeeReminderStage, 'upcoming'>;
 
 export interface FeeReminderInfo {
   stage: FeeReminderStage;
@@ -238,11 +247,27 @@ export interface FeeReminderInfo {
   notificationType: 'fee' | 'late';
 }
 
+export function isActionableFeeReminderStage(
+  stage: FeeReminderStage,
+): stage is ActionableFeeReminderStage {
+  return stage !== 'upcoming';
+}
+
+export function getPreviousMonthLastDay(month: string): string {
+  const [y, m] = month.split('-').map(Number);
+  const lastDay = new Date(Date.UTC(y, m - 1, 0));
+  const py = lastDay.getUTCFullYear();
+  const pm = String(lastDay.getUTCMonth() + 1).padStart(2, '0');
+  const pd = String(lastDay.getUTCDate()).padStart(2, '0');
+  return `${py}-${pm}-${pd}`;
+}
+
 /**
  * Payment deadline is the 3rd of every month.
- * - On/before the 3rd: upcoming (no late fee reminder yet).
- * - On the 4th: reminder that Rs 100/day late fee applies from tomorrow (5th).
- * - On/after the 5th: reminder that Rs 100/day late fee applies from today (5th of the month).
+ * - Last day of previous month: reminder that fee will be due from tomorrow (1st).
+ * - 1st to 3rd: daily due reminders leading up to the 3rd deadline.
+ * - 4th: reminder that Rs 100/day late fee applies from tomorrow (5th).
+ * - 5th & after: reminder that Rs 100/day late fee applies from today / the 5th of the month.
  */
 export function getFeeReminderInfo(params: {
   month: string;
@@ -251,17 +276,60 @@ export function getFeeReminderInfo(params: {
   todayIST: string;
 }): FeeReminderInfo {
   const {month, monthTitle, amount, todayIST} = params;
+  const prevMonthLastDay = getPreviousMonthLastDay(month);
+  const day1Date = `${month}-01`;
+  const day2Date = `${month}-02`;
   const dueDate = `${month}-03`;
   const day4Date = `${month}-04`;
   const day5Date = `${month}-05`;
   const formattedAmt = formatRupees(amount);
 
-  if (todayIST < day4Date) {
+  if (todayIST < prevMonthLastDay) {
     return {
       stage: 'upcoming',
       dueDate,
       label: `Last day: 3rd (${monthTitle})`,
       message: `Reminder: Your NDF fee of ${formattedAmt} for ${monthTitle} is due by the 3rd of the month.`,
+      notificationType: 'fee',
+    };
+  }
+
+  if (todayIST === prevMonthLastDay) {
+    return {
+      stage: 'last_day',
+      dueDate,
+      label: 'Month-end reminder · Due from tomorrow',
+      message: `Reminder: Your NDF fee of ${formattedAmt} for ${monthTitle} will be due from tomorrow (1st). Last day to pay without late fee charges is the 3rd.`,
+      notificationType: 'fee',
+    };
+  }
+
+  if (todayIST === day1Date) {
+    return {
+      stage: 'day1',
+      dueDate,
+      label: '1st reminder · Due by 3rd',
+      message: `Reminder: Your NDF fee of ${formattedAmt} for ${monthTitle} is due. Last day to pay without late fee charges is the 3rd.`,
+      notificationType: 'fee',
+    };
+  }
+
+  if (todayIST === day2Date) {
+    return {
+      stage: 'day2',
+      dueDate,
+      label: '2nd reminder · Due tomorrow',
+      message: `Reminder: Your NDF fee of ${formattedAmt} for ${monthTitle} is due tomorrow (3rd is the last day without late fee charges).`,
+      notificationType: 'fee',
+    };
+  }
+
+  if (todayIST === dueDate) {
+    return {
+      stage: 'day3',
+      dueDate,
+      label: '3rd reminder · Last day today',
+      message: `Reminder: Today (3rd) is the last day to pay your NDF fee of ${formattedAmt} for ${monthTitle} without late fee charges.`,
       notificationType: 'fee',
     };
   }
@@ -290,7 +358,18 @@ export function getFeeReminderInfo(params: {
   };
 }
 
-export function buildFeeReminderDocId(feeId: string, stage: 'day4' | 'day5'): string {
-  return `fee_rem_${feeId}_${stage === 'day4' ? 'd4' : 'd5'}`;
+export function buildFeeReminderDocId(
+  feeId: string,
+  stage: ActionableFeeReminderStage,
+): string {
+  const codeMap: Record<ActionableFeeReminderStage, string> = {
+    last_day: 'ld',
+    day1: 'd1',
+    day2: 'd2',
+    day3: 'd3',
+    day4: 'd4',
+    day5: 'd5',
+  };
+  return `fee_rem_${feeId}_${codeMap[stage]}`;
 }
 

@@ -17,6 +17,7 @@ import {
   fetchAllStudentsForOwner,
   fetchAllUsersForOwner,
   fetchAnnouncements,
+  fetchAppSettings,
   fetchBatches,
   fetchContentDoc,
   fetchExtraClasses,
@@ -30,8 +31,10 @@ import {
   markWelcomeShown,
   syncInvitesToExistingUser,
 } from './lib/firestoreApi';
+import {DEFAULT_SETTINGS} from './lib/constants';
 import type {
   AnnouncementRecord,
+  AppSettings,
   BatchRecord,
   ContentDoc,
   ExtraClassRecord,
@@ -55,6 +58,7 @@ function AppShell() {
   const [batches, setBatches] = useState<BatchRecord[]>([]);
   const [rules, setRules] = useState<ContentDoc | null>(null);
   const [terms, setTerms] = useState<ContentDoc | null>(null);
+  const [settings, setSettings] = useState<AppSettings>({...DEFAULT_SETTINGS});
   const [myStudents, setMyStudents] = useState<StudentRecord[]>([]);
   const [holidays, setHolidays] = useState<HolidayRecord[]>([]);
   const [extraClasses, setExtraClasses] = useState<ExtraClassRecord[]>([]);
@@ -83,11 +87,12 @@ function AppShell() {
     setDataLoading(true);
     setLoadError(null);
     try {
-      let [userDoc, batchList, rulesDoc, termsDoc] = await Promise.all([
+      let [userDoc, batchList, rulesDoc, termsDoc, appSettings] = await Promise.all([
         fetchUserProfile(fbUser.uid),
         fetchBatches(),
         fetchContentDoc('rules'),
         fetchContentDoc('terms'),
+        fetchAppSettings().catch(() => ({...DEFAULT_SETTINGS})),
       ]);
 
       // Case 1: New user whose Google email matches an owner-added standalone student
@@ -138,6 +143,7 @@ function AppShell() {
       setBatches(batchList);
       setRules(rulesDoc);
       setTerms(termsDoc);
+      setSettings(appSettings);
 
       if (userDoc?.role === 'owner') {
         const [usersList, studentsList, holidaysList, extrasList, annList, feesList, notifsList] =
@@ -383,7 +389,10 @@ function AppShell() {
           notifications={allNotifications}
           rules={rules}
           terms={terms}
+          settings={settings}
+          onSettingsUpdated={setSettings}
           onRefreshData={handleRefresh}
+          onUserUpdated={handleUserUpdated}
           onSignOut={() => void handleSignOut()}
           showToast={showToast}
         />
@@ -443,6 +452,7 @@ function AppShell() {
           batches={batches}
           onRefresh={handleRefresh}
           onSignOut={() => void handleSignOut()}
+          showToast={showToast}
         />
         <Toast toast={toast} onDismiss={() => setToast(null)} />
       </>
@@ -464,6 +474,7 @@ function AppShell() {
         notifications={myNotifications}
         rules={rules}
         terms={terms}
+        settings={settings}
         onRefreshData={handleRefresh}
         onUserUpdated={handleUserUpdated}
         onSignOut={() => void handleSignOut()}

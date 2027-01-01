@@ -3,6 +3,7 @@ import {useState} from 'react';
 import type {BatchRecord, StudentRecord, UserProfile} from '../types';
 import {calculateAge, formatBirthdayDisplay, formatPhoneDisplay, relationLabel} from '../lib/helpers';
 import {OwnerSetupGuideModal} from './OwnerSetupGuideModal';
+import {PushNotificationsCard} from './PushNotificationsCard';
 import {PWAInstallButton} from './PWAInstallButton';
 import {MinimalAuthHeader} from './SignInScreen';
 
@@ -12,6 +13,7 @@ interface PendingApprovalScreenProps {
   batches: BatchRecord[];
   onRefresh: () => Promise<void>;
   onSignOut: () => void;
+  showToast: (text: string, tone?: 'success' | 'error') => void;
 }
 
 export function PendingApprovalScreen({
@@ -20,6 +22,7 @@ export function PendingApprovalScreen({
   batches,
   onRefresh,
   onSignOut,
+  showToast,
 }: PendingApprovalScreenProps) {
   const [refreshing, setRefreshing] = useState(false);
   const [ownerGuideOpen, setOwnerGuideOpen] = useState(false);
@@ -61,6 +64,8 @@ export function PendingApprovalScreen({
             <span>{refreshing ? 'Checking status...' : 'Check approval status'}</span>
           </button>
         </div>
+
+        <PushNotificationsCard uid={user.uid} role="client" showToast={showToast} />
 
         <div className="ndf-card p-5 space-y-4">
           <div className="flex items-center justify-between">
