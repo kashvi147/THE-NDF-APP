@@ -1811,38 +1811,38 @@ export function OwnerApp({
                           : undefined
                     }
                     onClick={() => openMoreSubView(item.id)}
-                    className="flex min-h-[64px] w-full items-center justify-between px-5 text-left transition hover:bg-canvas"
+                    className="flex min-h-[64px] w-full items-center justify-between gap-3 px-5 py-3 text-left transition hover:bg-canvas"
                   >
-                    <div className="flex items-center gap-3.5">
-                      <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-plum-soft text-plum">
+                    <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-plum-soft text-plum">
                         <Icon className="h-5 w-5" aria-hidden="true" />
                       </div>
-                      <div>
-                        <div className="text-[15px] font-semibold text-ink">{item.label}</div>
-                        <div className="text-[13px] text-muted">{item.sub}</div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[15px] font-semibold leading-snug text-ink">{item.label}</div>
+                        <div className="text-[13px] leading-snug text-muted tabular-nums">{item.sub}</div>
                       </div>
                     </div>
-                    <ChevronRight className="h-5 w-5 text-muted" aria-hidden="true" />
+                    <ChevronRight className="h-5 w-5 shrink-0 text-muted" aria-hidden="true" />
                   </button>
                 );
               })}
               <button
                 type="button"
                 onClick={replayOwnerTour}
-                className="flex min-h-[64px] w-full items-center justify-between px-5 text-left transition hover:bg-canvas"
+                className="flex min-h-[64px] w-full items-center justify-between gap-3 px-5 py-3 text-left transition hover:bg-canvas"
               >
-                <div className="flex items-center gap-3.5">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-plum-soft text-plum">
+                <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-plum-soft text-plum">
                     <HelpCircle className="h-5 w-5" aria-hidden="true" />
                   </div>
-                  <div>
-                    <div className="text-[15px] font-semibold text-ink">Replay tour</div>
-                    <div className="text-[13px] text-muted">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[15px] font-semibold leading-snug text-ink">Replay tour</div>
+                    <div className="text-[13px] leading-snug text-muted">
                       Walk through owner tools again
                     </div>
                   </div>
                 </div>
-                <ChevronRight className="h-5 w-5 text-muted" aria-hidden="true" />
+                <ChevronRight className="h-5 w-5 shrink-0 text-muted" aria-hidden="true" />
               </button>
             </div>
 

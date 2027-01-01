@@ -75,6 +75,7 @@
     font-size: 15px;
     font-weight: 600;
     line-height: 1.2;
+    text-align: center;
     transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1), transform 120ms ease;
   }
 
@@ -104,6 +105,7 @@
     font-size: 15px;
     font-weight: 600;
     line-height: 1.2;
+    text-align: center;
     transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1), transform 120ms ease;
   }
 
@@ -132,6 +134,8 @@
     color: #4B3A5A;
     font-size: 15px;
     font-weight: 600;
+    line-height: 1.2;
+    text-align: center;
     border: 1px solid #E7E2EA;
     transition: background-color 160ms ease;
   }

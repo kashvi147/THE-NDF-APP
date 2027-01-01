@@ -10,7 +10,6 @@ import {
   Home,
   LogOut,
   Menu,
-  MessageSquare,
   Pencil,
   Plus,
   Trash2,
@@ -75,7 +74,7 @@ import {ClientFeesView} from './ClientFeesView';
 import {CompleteInviteInfoModal} from './CompleteInviteInfoModal';
 import {ConfirmDialog} from './ConfirmDialog';
 import {GuidedTour, type TourStep} from './GuidedTour';
-import {FloatingHelpBot, HelpChatView} from './HelpChatView';
+import {FloatingHelpBot} from './HelpChatView';
 import {PhoneInput} from './PhoneInput';
 import {PushNotificationsCard} from './PushNotificationsCard';
 import {PWAInstallButton} from './PWAInstallButton';
@@ -682,11 +681,12 @@ export function ClientApp({
       },
       {
         id: 'help',
-        target: 'client-more-help',
-        title: 'Help',
-        description: 'Ask quick questions about NDF or message the owner on WhatsApp here.',
+        target: 'client-bot-fab',
+        title: 'Ask NDF',
+        description:
+          'Tap this handy bot anytime to check your fees, classes, calendar, or message the owner.',
         onEnter: () => {
-          setTab('more');
+          setTab('home');
           setMoreView('menu');
         },
       },
@@ -1080,20 +1080,8 @@ export function ClientApp({
                   : 'text-muted hover:bg-canvas hover:text-ink'
               }`}
             >
-              <FileText className="h-4 w-4" aria-hidden="true" />
+              <FileText className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>Class rules</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openMoreSubView('help')}
-              className={`flex min-h-[44px] w-full items-center gap-3 rounded-[12px] px-3.5 text-[14px] font-medium transition ${
-                tab === 'more' && moreView === 'help'
-                  ? 'bg-plum-soft/70 text-plum'
-                  : 'text-muted hover:bg-canvas hover:text-ink'
-              }`}
-            >
-              <MessageSquare className="h-4 w-4" aria-hidden="true" />
-              <span>Help</span>
             </button>
             <button
               type="button"
@@ -1128,22 +1116,11 @@ export function ClientApp({
 
       {/* Mobile top bar */}
       <header className="sticky top-0 z-30 border-b border-line bg-canvas/95 backdrop-blur-md pt-safe lg:hidden">
-        <div className="flex h-14 items-center justify-between px-5">
-          <img src="/logo-plum.png" alt="NDF" className="h-6 w-auto object-contain" />
-          <div className="flex items-center gap-2">
-            <span className="text-[14px] font-semibold text-muted truncate max-w-[140px]">
-              {firstName(user.name)}
-            </span>
-            <button
-              type="button"
-              onClick={() => openMoreSubView('help')}
-              aria-label="Open Help"
-              className="flex min-h-[38px] items-center gap-1 rounded-[10px] bg-plum-soft/70 px-2.5 text-[12px] font-semibold text-plum transition hover:bg-plum-soft"
-            >
-              <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Help</span>
-            </button>
-          </div>
+        <div className="flex h-14 items-center justify-between gap-3 px-5">
+          <img src="/logo-plum.png" alt="NDF" className="h-6 w-auto shrink-0 object-contain" />
+          <span className="truncate text-[14px] font-semibold text-muted max-w-[180px]">
+            {firstName(user.name)}
+          </span>
         </div>
       </header>
 
@@ -1500,119 +1477,99 @@ export function ClientApp({
               <button
                 type="button"
                 onClick={() => setMoreView('students')}
-                className="flex min-h-[64px] w-full items-center justify-between px-5 text-left transition hover:bg-canvas"
+                className="flex min-h-[64px] w-full items-center justify-between gap-3 px-5 py-3 text-left transition hover:bg-canvas"
               >
-                <div className="flex items-center gap-3.5">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-plum-soft text-plum">
+                <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-plum-soft text-plum">
                     <Users className="h-5 w-5" aria-hidden="true" />
                   </div>
-                  <div>
-                    <div className="text-[15px] font-semibold text-ink">Students</div>
-                    <div className="text-[13px] text-muted">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[15px] font-semibold leading-snug text-ink">Students</div>
+                    <div className="text-[13px] leading-snug text-muted tabular-nums">
                       {activeStudents.length} active {activeStudents.length === 1 ? 'student' : 'students'}
                     </div>
                   </div>
                 </div>
-                <ChevronRight className="h-5 w-5 text-muted" aria-hidden="true" />
+                <ChevronRight className="h-5 w-5 shrink-0 text-muted" aria-hidden="true" />
               </button>
 
               <button
                 type="button"
                 onClick={() => setMoreView('notices')}
-                className="flex min-h-[64px] w-full items-center justify-between px-5 text-left transition hover:bg-canvas"
+                className="flex min-h-[64px] w-full items-center justify-between gap-3 px-5 py-3 text-left transition hover:bg-canvas"
               >
-                <div className="flex items-center gap-3.5">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-plum-soft text-plum">
+                <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-plum-soft text-plum">
                     <Bell className="h-5 w-5" aria-hidden="true" />
                   </div>
-                  <div>
-                    <div className="text-[15px] font-semibold text-ink">Notices &amp; events</div>
-                    <div className="text-[13px] text-muted">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[15px] font-semibold leading-snug text-ink">Notices &amp; events</div>
+                    <div className="text-[13px] leading-snug text-muted tabular-nums">
                       {latestNotices.length === 0
                         ? 'No notices yet'
                         : `${latestNotices.length} ${latestNotices.length === 1 ? 'update' : 'updates'} from NDF`}
                     </div>
                   </div>
                 </div>
-                <ChevronRight className="h-5 w-5 text-muted" aria-hidden="true" />
+                <ChevronRight className="h-5 w-5 shrink-0 text-muted" aria-hidden="true" />
               </button>
 
               <button
                 type="button"
                 data-tour="client-more-rules"
                 onClick={() => setMoreView('rules')}
-                className="flex min-h-[64px] w-full items-center justify-between px-5 text-left transition hover:bg-canvas"
+                className="flex min-h-[64px] w-full items-center justify-between gap-3 px-5 py-3 text-left transition hover:bg-canvas"
               >
-                <div className="flex items-center gap-3.5">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-plum-soft text-plum">
+                <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-plum-soft text-plum">
                     <FileText className="h-5 w-5" aria-hidden="true" />
                   </div>
-                  <div>
-                    <div className="text-[15px] font-semibold text-ink">Class rules</div>
-                    <div className="text-[13px] text-muted">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[15px] font-semibold leading-snug text-ink">Class rules</div>
+                    <div className="text-[13px] leading-snug text-muted tabular-nums">
                       {needsRulesAck ? 'Unread update available' : `Version ${rulesVersion}`}
                     </div>
                   </div>
                 </div>
-                <ChevronRight className="h-5 w-5 text-muted" aria-hidden="true" />
+                <ChevronRight className="h-5 w-5 shrink-0 text-muted" aria-hidden="true" />
               </button>
 
               <button
                 type="button"
                 onClick={() => setMoreView('profile')}
-                className="flex min-h-[64px] w-full items-center justify-between px-5 text-left transition hover:bg-canvas"
+                className="flex min-h-[64px] w-full items-center justify-between gap-3 px-5 py-3 text-left transition hover:bg-canvas"
               >
-                <div className="flex items-center gap-3.5">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-plum-soft text-plum">
+                <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-plum-soft text-plum">
                     <User className="h-5 w-5" aria-hidden="true" />
                   </div>
-                  <div>
-                    <div className="text-[15px] font-semibold text-ink">Profile &amp; settings</div>
-                    <div className="text-[13px] text-muted tabular-nums">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[15px] font-semibold leading-snug text-ink">Profile &amp; settings</div>
+                    <div className="text-[13px] leading-snug text-muted tabular-nums">
                       {formatPhoneDisplay(user.phone, user.countryCode)} · notifications
                     </div>
                   </div>
                 </div>
-                <ChevronRight className="h-5 w-5 text-muted" aria-hidden="true" />
-              </button>
-
-              <button
-                type="button"
-                data-tour="client-more-help"
-                onClick={() => setMoreView('help')}
-                className="flex min-h-[64px] w-full items-center justify-between px-5 text-left transition hover:bg-canvas"
-              >
-                <div className="flex items-center gap-3.5">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-plum-soft text-plum">
-                    <MessageSquare className="h-5 w-5" aria-hidden="true" />
-                  </div>
-                  <div>
-                    <div className="text-[15px] font-semibold text-ink">Help</div>
-                    <div className="text-[13px] text-muted">
-                      Ask questions or message the owner on WhatsApp
-                    </div>
-                  </div>
-                </div>
-                <ChevronRight className="h-5 w-5 text-muted" aria-hidden="true" />
+                <ChevronRight className="h-5 w-5 shrink-0 text-muted" aria-hidden="true" />
               </button>
 
               <button
                 type="button"
                 onClick={replayClientTour}
-                className="flex min-h-[64px] w-full items-center justify-between px-5 text-left transition hover:bg-canvas"
+                className="flex min-h-[64px] w-full items-center justify-between gap-3 px-5 py-3 text-left transition hover:bg-canvas"
               >
-                <div className="flex items-center gap-3.5">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-plum-soft text-plum">
+                <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-plum-soft text-plum">
                     <HelpCircle className="h-5 w-5" aria-hidden="true" />
                   </div>
-                  <div>
-                    <div className="text-[15px] font-semibold text-ink">Replay tour</div>
-                    <div className="text-[13px] text-muted">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[15px] font-semibold leading-snug text-ink">Replay tour</div>
+                    <div className="text-[13px] leading-snug text-muted">
                       Walk through NDF features again
                     </div>
                   </div>
                 </div>
-                <ChevronRight className="h-5 w-5 text-muted" aria-hidden="true" />
+                <ChevronRight className="h-5 w-5 shrink-0 text-muted" aria-hidden="true" />
               </button>
             </div>
 
@@ -1625,13 +1582,6 @@ export function ClientApp({
               <span>Sign out</span>
             </button>
           </div>
-        )}
-
-        {tab === 'more' && moreView === 'help' && (
-          <HelpChatView
-            ownerWhatsApp={settings?.ownerWhatsApp}
-            onBack={() => setMoreView('menu')}
-          />
         )}
 
         {tab === 'more' && moreView === 'students' && renderStudentsList()}
@@ -1982,10 +1932,7 @@ export function ClientApp({
         onSkip={() => void completeClientTour()}
       />
 
-      <FloatingHelpBot
-        ownerWhatsApp={settings?.ownerWhatsApp}
-        hidden={tourOpen || (tab === 'more' && moreView === 'help')}
-      />
+      <FloatingHelpBot ownerWhatsApp={settings?.ownerWhatsApp} />
     </div>
   );
 }

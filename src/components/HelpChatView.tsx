@@ -582,9 +582,10 @@ export function FloatingHelpBot({ownerWhatsApp, hidden = false}: FloatingHelpBot
       {!open && (
         <button
           type="button"
+          data-tour="client-bot-fab"
           onClick={() => setOpen(true)}
           aria-label="Open NDF Assistant"
-          className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] right-4 z-[45] flex h-14 items-center gap-2 rounded-full bg-plum px-4 text-white shadow-[0_10px_28px_rgba(75,58,90,0.4)] ring-2 ring-white transition hover:scale-[1.03] hover:bg-plum/95 active:scale-95 lg:bottom-6 lg:right-6"
+          className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] right-4 z-[45] flex h-14 items-center gap-2 rounded-full bg-plum px-4 text-white leading-none whitespace-nowrap shadow-[0_10px_28px_rgba(75,58,90,0.4)] ring-2 ring-white transition hover:scale-[1.03] hover:bg-plum/95 active:scale-95 lg:bottom-6 lg:right-6"
         >
           <Bot className="h-5 w-5 shrink-0" aria-hidden="true" />
           <span className="text-[14px] font-semibold">Ask NDF</span>

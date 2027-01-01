@@ -212,7 +212,7 @@ export interface NotificationRecord {
 }
 
 export type ClientTab = 'home' | 'calendar' | 'fees' | 'more';
-export type ClientMoreView = 'menu' | 'students' | 'notices' | 'rules' | 'help' | 'profile';
+export type ClientMoreView = 'menu' | 'students' | 'notices' | 'rules' | 'profile';
 
 export type OwnerTab = 'home' | 'approvals' | 'students' | 'more';
 export type OwnerMoreView =
